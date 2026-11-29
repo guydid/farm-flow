@@ -17,6 +17,23 @@ function makeStateGuards({ procurement, NOW }) {
   const SENT_FIELDS = ['sent_to_bookkeeper_at', 'sent_to', 'sent_via', 'sent_manually', 'sent_marked_by'];
   const today = () => NOW().slice(0, 10);
   const keep = (target, source, fields) => { for (const k of fields) { if (k in source) target[k] = source[k]; else delete target[k]; } };
+  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+  // תשלומים על תעודת שקילה: payments[] הוא מקור האמת; paid_amount / balance_due / payment_status נגזרים
+  // כאן בכל כתיבה (גם כשרק total_amount משתנה), כך שהרשימה, הדוחות וה-MCP רואים יתרה עדכנית.
+  function derivePayments(d) {
+    const payments = (Array.isArray(d.payments) ? d.payments : [])
+      .filter(p => p && typeof p === 'object' && round2(p.amount) !== 0)
+      .map(p => ({ ...p, amount: round2(p.amount) }));
+    const total = round2(d.total_amount);
+    const paid = round2(payments.reduce((s, p) => s + p.amount, 0));
+    const balance = round2(total - paid);
+    d.payments = payments;
+    d.paid_amount = paid;
+    d.balance_due = balance;
+    d.payment_status = paid <= 0 ? 'unpaid' : balance > 0.009 ? 'partial' : 'paid';
+    return d;
+  }
 
   function common(entity, { isAdmin, via }) {
     if (ADMIN_ONLY.has(entity) && !isAdmin) throw new GuardError(403, 'מצב המנוי נקבע ע"י מנהל המערכת');
@@ -43,6 +60,7 @@ function makeStateGuards({ procurement, NOW }) {
       if (!LP_FREE.has(d.status)) d.status = d.due_date && d.due_date < today() ? 'overdue' : 'due';
     } else if (entity === 'weighing_certificates') {
       delete d.maven_documents;
+      derivePayments(d);
     } else if (entity === 'invoices') {
       delete d.delivery_note_ids;
       if (d.status !== 'sent') SENT_FIELDS.forEach(k => delete d[k]);
@@ -80,6 +98,7 @@ function makeStateGuards({ procurement, NOW }) {
       syncInvoiceSent(d, opts.by);
     } else if (entity === 'weighing_certificates') {
       keep(d, existing, ['maven_documents']);
+      derivePayments(d);
     } else if (entity === 'seedings') {
       if (d.status !== existing.status) { delete d.status_auto; delete d.status_before_auto; } // שינוי ידני גובר על הנגזר
     }

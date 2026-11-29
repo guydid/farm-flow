@@ -1,6 +1,7 @@
 import React from 'react';
 import { format } from 'date-fns';
 import { A4_DOC_CSS } from '../print/a4';
+import { paymentSummary } from './payments';
 
 // פריסת תעודת שקילה להדפסה ב-A4 (186 מ"מ רוחב תוכן, שוליים 12 מ"מ).
 // WeighingDetail מרנדר אותה ל-HTML ומדפיס דרך printA4 — בלי תפריטי האפליקציה.
@@ -56,6 +57,7 @@ export default function CertificatePrintLayout({ certificate, items, companySett
   const list = Array.isArray(items) ? items : [];
   const groups = groupItems(list);
   const multiGroup = groups.length > 1 || groups.some(g => g.items.length > 1);
+  const pay = paymentSummary(cert);
   const qr = cert.barcode
     ? `https://api.qrserver.com/v1/create-qr-code/?data=${encodeURIComponent(cert.barcode)}&size=240x240&qzone=1`
     : null;
@@ -159,6 +161,18 @@ export default function CertificatePrintLayout({ certificate, items, companySett
             <td colSpan={2}></td>
             <td>{money(cert.total_amount)}</td>
           </tr>
+          {pay.paid > 0 && (
+            <>
+              <tr className="ff-sub">
+                <td className="r" colSpan={COLS.length - 1}>שולם</td>
+                <td>{money(pay.paid)}</td>
+              </tr>
+              <tr className="ff-total">
+                <td className="r" colSpan={COLS.length - 1}>{pay.balance < 0 ? 'יתרת זכות' : 'יתרה לתשלום'}</td>
+                <td>{money(Math.abs(pay.balance))}</td>
+              </tr>
+            </>
+          )}
         </tbody>
       </table>
 

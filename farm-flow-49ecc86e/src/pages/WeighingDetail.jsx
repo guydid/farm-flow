@@ -26,6 +26,7 @@ import CertificatePrintLayout, { certificateNumber } from "../components/weighin
 import { printA4 } from "@/components/print/a4";
 import useCertificateShare from "../components/weighing/useCertificateShare";
 import MavenDocumentsCard from "../components/weighing/MavenDocumentsCard";
+import CertificatePaymentsCard from "../components/weighing/CertificatePaymentsCard";
 import { getMeCached, getFarmCached, getListCached } from "@/api/cachedReads";
 
 import { DateInput } from "@/components/ui/date-input";
@@ -74,6 +75,7 @@ export default function WeighingDetail({ mode = 'sale' }) {
   const [packagings, setPackagings] = useState([]);
   const [palletTypes, setPalletTypes] = useState([]);
   const [currentFarm, setCurrentFarm] = useState(null);
+  const [currentUserName, setCurrentUserName] = useState("");
   const [isLoading, setIsLoading] = useState(true);
   const [editingItem, setEditingItem] = useState(null);
   const [copyingItem, setCopyingItem] = useState(null);
@@ -212,6 +214,7 @@ export default function WeighingDetail({ mode = 'sale' }) {
     setIsLoading(true);
     try {
       const user = await getMeCached();
+      setCurrentUserName(user?.full_name || user?.email || "");
       if (!user.current_farm_id) {
         toast({ title: "שגיאה", description: "לא נמצא משק פעיל", variant: "destructive" });
         return;
@@ -884,6 +887,26 @@ export default function WeighingDetail({ mode = 'sale' }) {
                 </CardContent>
               </Card>
             </div>
+          )}
+
+          {!isPurchase && safeCertificate.id && (
+            <CertificatePaymentsCard
+              certificate={safeCertificate}
+              userName={currentUserName}
+              onSave={async (payments) => {
+                try {
+                  const saved = await WeighingCertificate.update(safeCertificate.id, { payments });
+                  setCertificate(c => ({ ...(c || {}), payments, ...(saved && typeof saved === 'object'
+                    ? { payments: saved.payments ?? payments, paid_amount: saved.paid_amount, balance_due: saved.balance_due, payment_status: saved.payment_status }
+                    : {}) }));
+                  toast({ title: "התשלומים עודכנו" });
+                } catch (error) {
+                  console.error("Failed to save payments:", error);
+                  toast({ title: "שגיאה בשמירת התשלום", description: error?.message, variant: "destructive" });
+                  throw error;
+                }
+              }}
+            />
           )}
 
           {/* פרטי משטחים */}

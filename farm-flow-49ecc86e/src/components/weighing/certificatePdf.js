@@ -1,6 +1,7 @@
 // יצירת PDF וקטורי לתעודת שקילה (טקסט אמיתי, לא צילום מסך).
 // משתמש ב-jsPDF עם גופן Heebo מוטמע ובסידור ויזואלי ידני של טקסט עברי (RTL).
 import { format } from 'date-fns';
+import { paymentSummary } from './payments';
 
 const PAGE_W = 210, PAGE_H = 297, MARGIN = 12;
 const CONTENT_W = PAGE_W - MARGIN * 2;
@@ -307,6 +308,11 @@ export async function buildCertificatePdf({ certificate, items, companySettings 
     net: num(cert.total_weight),
     total: money(cert.total_amount),
   }, { fill: [229, 231, 235], bold: true, size: 9, strong: true });
+  const pay = paymentSummary(cert);
+  if (pay.paid > 0) {
+    drawRow({ product: { v: 'שולם', span: 3 }, total: money(pay.paid) }, { fill: [243, 244, 246], bold: true });
+    drawRow({ product: { v: pay.balance < 0 ? 'יתרת זכות' : 'יתרה לתשלום', span: 3 }, total: money(Math.abs(pay.balance)) }, { fill: [229, 231, 235], bold: true, size: 9, strong: true });
+  }
 
   // ---- חתימות ----
   ensureSpace(30);

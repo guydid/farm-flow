@@ -12,7 +12,7 @@ import EntitySelect from "@/components/common/EntitySelect";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { format, parseISO, isToday, isYesterday } from "date-fns";
 import { he } from 'date-fns/locale'; // Import Hebrew locale
-import { Plus, Edit, Eye, Printer, Truck, Trash2, Clock, User as UserIcon, Scale, X, Archive, Filter, Copy, CheckSquare, PieChart, Loader2, FileText, CheckCircle2, SlidersHorizontal, ChevronDown, ChevronUp, Share2, Check, MoreVertical, BarChart3, Tag } from "lucide-react";
+import { Plus, Edit, Eye, Printer, Truck, Trash2, Clock, User as UserIcon, Scale, X, Archive, Filter, Copy, CheckSquare, PieChart, Loader2, FileText, CheckCircle2, SlidersHorizontal, ChevronDown, ChevronUp, Share2, Check, MoreVertical, BarChart3, Tag, Wallet } from "lucide-react";
 import EntryBulkPriceDialog from "../components/weighing/EntryBulkPriceDialog";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { createPageUrl } from "@/utils";
@@ -36,6 +36,7 @@ import { printA4, elementToA4Pdf, escapeHtml } from "@/components/print/a4";
 
 
 import { DateInput } from "@/components/ui/date-input";
+import { PaymentStatusBadge, paymentSummary } from "../components/weighing/CertificatePaymentsCard";
 // mode="purchase" — רשימת תעודות כניסה (קליטת תוצרת מחקלאי/ספק) באותו פורמט: entry_certificates /
 // entry_items, ספק במקום לקוח (בתוך המסך בשדות customer_*, מתורגם בטעינה וביצירה), בלי תעודות משלוח.
 const LIST_MODES = {
@@ -115,7 +116,8 @@ export default function WeighingCertificates({ mode = 'sale' }) {
     customer: "",
     date_from: "",
     date_to: "",
-    delivery_note: "all" // New filter
+    delivery_note: "all", // New filter
+    payment: "all", // all | open (יתרה לתשלום) | unpaid | partial | paid
   });
   const [filtersOpen, setFiltersOpen] = useState(false);
 
@@ -557,6 +559,8 @@ export default function WeighingCertificates({ mode = 'sale' }) {
       const isArchived = cert.status === 'completed' || cert.status === 'shipped';
       // סינון מפורש לסטטוס שהוא ארכיוני (הושלם/נשלח) מציג אותו גם מחוץ לתצוגת הארכיון
       if (filters.status === 'completed' || filters.status === 'shipped') return true;
+      // סינון לפי תשלום חוצה ארכיון — התשלום מגיע בד"כ אחרי שהתעודה נשלחה
+      if (!isPurchase && filters.payment !== 'all') return true;
       return showArchived ? isArchived : !isArchived;
     });
 
@@ -569,11 +573,14 @@ export default function WeighingCertificates({ mode = 'sale' }) {
       const dateToMatch = !filters.date_to || (cert.date && cert.date <= filters.date_to);
       
       // New delivery note filter
+      const pay = paymentSummary(cert);
+      const paymentMatch = isPurchase || filters.payment === "all" ||
+        (filters.payment === "open" ? pay.total > 0 && pay.balance > 0.009 : pay.total > 0 && pay.status === filters.payment);
       const deliveryNoteMatch = filters.delivery_note === "all" ||
         (filters.delivery_note === "issued" && cert.delivery_note_issued) ||
         (filters.delivery_note === "not_issued" && !cert.delivery_note_issued);
       
-      return statusMatch && customerMatch && dateFromMatch && dateToMatch && deliveryNoteMatch;
+      return statusMatch && customerMatch && dateFromMatch && dateToMatch && deliveryNoteMatch && paymentMatch;
     });
     
     const newTimelineData = {}; 
@@ -588,7 +595,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
     });
 
     return { filteredCerts: filtered, totalCount: filtered.length, timelineData: newTimelineData };
-  }, [certificates, filters, showArchived]);
+  }, [certificates, filters, showArchived, isPurchase]);
 
   useEffect(() => {
     const fetchSummary = async () => {
@@ -875,6 +882,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                     סינון
                     {filters.status !== 'all' && <span className="mr-1 text-blue-600">· {filters.status === 'draft' ? 'טיוטה' : filters.status === 'completed' ? 'הושלם' : 'נשלח'}</span>}
                     {filters.customer && <span className="mr-1 text-blue-600">· {filters.customer}</span>}
+                    {!isPurchase && filters.payment !== 'all' && <span className="mr-1 text-blue-600">· {{ open: 'יתרה לתשלום', unpaid: 'לא שולם', partial: 'שולם חלקית', paid: 'שולם' }[filters.payment]}</span>}
                     {filters.date_from && <span className="mr-1 text-blue-600">· {filters.date_from}</span>}
                   </span>
                 </div>
@@ -909,6 +917,19 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                       </SelectContent>
                     </Select>
                   </div>}
+                  {!isPurchase && <div>
+                    <Label className="text-sm">תשלום</Label>
+                    <Select value={filters.payment} onValueChange={value => { setFilters({...filters, payment: value}); setFiltersOpen(false); }}>
+                      <SelectTrigger className="h-9 mt-1"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">הכל</SelectItem>
+                        <SelectItem value="open">יש יתרה לתשלום</SelectItem>
+                        <SelectItem value="unpaid">לא שולם</SelectItem>
+                        <SelectItem value="partial">שולם חלקית</SelectItem>
+                        <SelectItem value="paid">שולם במלואו</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>}
                   <div className="grid grid-cols-2 gap-2">
                     <div>
                       <Label className="text-sm">מתאריך</Label>
@@ -919,7 +940,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                       <DateInput value={filters.date_to} onChange={e => setFilters({...filters, date_to: e.target.value})} className="h-9 mt-1" />
                     </div>
                   </div>
-                  <Button variant="outline" size="sm" onClick={() => { setFilters({status: "all", customer: "", date_from: "", date_to: "", delivery_note: "all"}); setFiltersOpen(false); }} className="w-full h-9">
+                  <Button variant="outline" size="sm" onClick={() => { setFilters({status: "all", customer: "", date_from: "", date_to: "", delivery_note: "all", payment: "all"}); setFiltersOpen(false); }} className="w-full h-9">
                     <X className="w-4 h-4 ml-2" /> נקה מסננים
                   </Button>
                 </div>
@@ -927,7 +948,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
             </div>
 
             {/* Desktop filters - always visible */}
-            <div className="hidden sm:grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3 pt-4 border-t">
+            <div className={`hidden sm:grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 ${isPurchase ? "xl:grid-cols-6" : "xl:grid-cols-7"} gap-3 pt-4 border-t`}>
               <div>
                 <Label className="text-sm">{M.party}</Label>
                 <Input
@@ -960,6 +981,19 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                   </SelectContent>
                 </Select>
               </div>}
+              {!isPurchase && <div>
+                <Label className="text-sm">תשלום</Label>
+                <Select value={filters.payment} onValueChange={value => setFilters({...filters, payment: value})}>
+                  <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">הכל</SelectItem>
+                    <SelectItem value="open">יש יתרה לתשלום</SelectItem>
+                    <SelectItem value="unpaid">לא שולם</SelectItem>
+                    <SelectItem value="partial">שולם חלקית</SelectItem>
+                    <SelectItem value="paid">שולם במלואו</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>}
               <div>
                 <Label className="text-sm">מתאריך</Label>
                 <DateInput
@@ -980,7 +1014,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => setFilters({status: "all", customer: "", date_from: "", date_to: "", delivery_note: "all"})}
+                  onClick={() => setFilters({status: "all", customer: "", date_from: "", date_to: "", delivery_note: "all", payment: "all"})}
                   className="w-full h-9"
                 >
                   <X className="w-4 h-4 ml-2" />
@@ -993,7 +1027,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
         
         {/* Summary cards - DESKTOP ONLY */}
         {!isMobile && (
-          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+          <div className={`grid gap-4 md:grid-cols-2 ${isPurchase ? "lg:grid-cols-4" : "lg:grid-cols-5"}`}>
             <Card>
               <CardHeader className="flex flex-row items-center justify-between pb-2">
                 <CardTitle className="text-sm font-medium">תעודות פעילות</CardTitle>
@@ -1043,6 +1077,25 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                 <p className="text-xs text-muted-foreground">ממתינות</p>
               </CardContent>
             </Card>}
+
+            {!isPurchase && (() => {
+              const open = filteredCerts.map(paymentSummary).filter(p => p.total > 0 && p.balance > 0.009);
+              return (
+                <Card className="cursor-pointer hover:border-amber-300" onClick={() => setFilters(f => ({ ...f, payment: f.payment === 'open' ? 'all' : 'open' }))}
+                  title="הצג רק תעודות עם יתרה לתשלום">
+                  <CardHeader className="flex flex-row items-center justify-between pb-2">
+                    <CardTitle className="text-sm font-medium">יתרה לתשלום</CardTitle>
+                    <Wallet className="h-4 w-4 text-muted-foreground" />
+                  </CardHeader>
+                  <CardContent>
+                    <div className="text-2xl font-bold text-amber-700">
+                      ₪{open.reduce((s, p) => s + p.balance, 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </div>
+                    <p className="text-xs text-muted-foreground">{open.length} תעודות פתוחות לתשלום</p>
+                  </CardContent>
+                </Card>
+              );
+            })()}
           </div>
         )}
 
@@ -1164,6 +1217,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                               <span className="font-mono">#{(isPurchase && cert.reference_number) || cert.id?.slice(-5)}</span>
                               {isPurchase && cert.supplier_reference && <><span className="text-gray-300">·</span><span>ת.מ {cert.supplier_reference}</span></>}
                             </div>
+                            {!isPurchase && <PaymentStatusBadge cert={cert} className="mt-1 text-[11px] px-1.5 py-0" />}
                           </div>
                           <div className="text-left shrink-0">
                             <div className="font-bold text-gray-900 tabular-nums">
@@ -1310,6 +1364,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                                 <Badge className={getStatusColor(cert.status)}>
                                   {translateStatus(cert.status)}
                                 </Badge>
+                                {!isPurchase && <PaymentStatusBadge cert={cert} />}
                                 {cert.delivery_note_issued && (
                                   <CheckCircle2 className="w-4 h-4 text-green-600" title="הונפקה תעודת משלוח" />
                                 )}
