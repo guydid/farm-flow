@@ -37,6 +37,8 @@ import { printA4, elementToA4Pdf, escapeHtml } from "@/components/print/a4";
 
 import { DateInput } from "@/components/ui/date-input";
 import { PaymentStatusBadge, paymentSummary } from "../components/weighing/CertificatePaymentsCard";
+import CustomerPaymentDialog from "../components/weighing/CustomerPaymentDialog";
+import CustomerPaymentsHistory from "../components/weighing/CustomerPaymentsHistory";
 // mode="purchase" — רשימת תעודות כניסה (קליטת תוצרת מחקלאי/ספק) באותו פורמט: entry_certificates /
 // entry_items, ספק במקום לקוח (בתוך המסך בשדות customer_*, מתורגם בטעינה וביצירה), בלי תעודות משלוח.
 const LIST_MODES = {
@@ -120,6 +122,18 @@ export default function WeighingCertificates({ mode = 'sale' }) {
     payment: "all", // all | open (יתרה לתשלום) | unpaid | partial | paid
   });
   const [filtersOpen, setFiltersOpen] = useState(false);
+  // תשלום לקוח: { customerId, certIds } כשהדיאלוג פתוח
+  const [customerPayment, setCustomerPayment] = useState(null);
+  const [paymentsHistoryOpen, setPaymentsHistoryOpen] = useState(false);
+  const openCustomerPayment = (certs = []) => {
+    const list = (Array.isArray(certs) ? certs : []).filter(Boolean);
+    const customerIds = [...new Set(list.map(c => c.customer_id).filter(Boolean))];
+    if (customerIds.length > 1) {
+      toast({ title: "התעודות שנבחרו שייכות לכמה לקוחות", description: "תשלום לקוח נרשם ללקוח אחד בכל פעם", variant: "destructive" });
+      return;
+    }
+    setCustomerPayment({ customerId: customerIds[0] || "", certIds: list.map(c => c.id) });
+  };
 
   const [formData, setFormData] = useState({
     date: format(new Date(), "yyyy-MM-dd"), // Keep ISO format for input type="date"
@@ -804,6 +818,12 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                            עדכון מחירים
                          </DropdownMenuItem>
                        )}
+                       {!isPurchase && (
+                         <DropdownMenuItem onClick={() => openCustomerPayment((certificates || []).filter(c => selectedCertificates.has(c.id)))}>
+                           <Wallet className="w-4 h-4 ml-2" />
+                           תשלום לקוח
+                         </DropdownMenuItem>
+                       )}
                        <DropdownMenuItem onClick={() => handleBulkPrint()}> {/* Call with default selectedCertificates */}
                          <Printer className="w-4 h-4 ml-2" />
                          הדפס סיכום
@@ -834,6 +854,25 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                     <PieChart className="w-4 h-4 ml-2" />
                     {M.summary}
                  </Button>
+                 {!isPurchase && (
+                   <DropdownMenu>
+                     <DropdownMenuTrigger asChild>
+                       <Button variant="outline">
+                         <Wallet className="w-4 h-4 ml-2" />
+                         תשלומים
+                         <ChevronDown className="w-4 h-4 mr-1" />
+                       </Button>
+                     </DropdownMenuTrigger>
+                     <DropdownMenuContent align="end">
+                       <DropdownMenuItem onClick={() => openCustomerPayment([])}>
+                         <Plus className="w-4 h-4 ml-2" />תשלום לקוח חדש
+                       </DropdownMenuItem>
+                       <DropdownMenuItem onClick={() => setPaymentsHistoryOpen(true)}>
+                         <FileText className="w-4 h-4 ml-2" />תשלומי לקוחות
+                       </DropdownMenuItem>
+                     </DropdownMenuContent>
+                   </DropdownMenu>
+                 )}
                  <Button variant="outline" onClick={() => setShowArchived(prev => !prev)}>
                     <Archive className="w-4 h-4 ml-2" />
                     {showArchived ? "תעודות פתוחות" : "ארכיון"}
@@ -854,6 +893,16 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                 <FileText className="w-4 h-4 ml-2" />
                 {M.reportLong}
               </Button>
+              {!isPurchase && (
+                <div className="sm:hidden grid grid-cols-2 gap-2 w-full">
+                  <Button variant="outline" size="sm" className="h-9" onClick={() => openCustomerPayment([])}>
+                    <Wallet className="w-4 h-4 ml-2" />תשלום לקוח
+                  </Button>
+                  <Button variant="outline" size="sm" className="h-9" onClick={() => setPaymentsHistoryOpen(true)}>
+                    <FileText className="w-4 h-4 ml-2" />תשלומי לקוחות
+                  </Button>
+                </div>
+              )}
               {isPurchase && (
                 <Button variant="outline" size="sm" className="sm:hidden w-full h-9" onClick={() => navigate(createPageUrl("EntryQuantities"))}>
                   <BarChart3 className="w-4 h-4 ml-2" />
@@ -1260,6 +1309,11 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                                       <><CheckCircle2 className="w-4 h-4 ml-2" />סמן כהונפקה</>
                                     )}
                                   </DropdownMenuItem>}
+                                  {!isPurchase && paymentSummary(cert).balance > 0.009 && cert.customer_id && (
+                                    <DropdownMenuItem onClick={() => openCustomerPayment([cert])}>
+                                      <Wallet className="w-4 h-4 ml-2" />תשלום לקוח
+                                    </DropdownMenuItem>
+                                  )}
                                   <DropdownMenuItem onClick={() => handleDuplicate(cert)}>
                                     <Copy className="w-4 h-4 ml-2" />
                                     שכפל
@@ -1400,6 +1454,11 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                                       </>
                                     )}
                                   </DropdownMenuItem>
+                                  {!isPurchase && paymentSummary(cert).balance > 0.009 && cert.customer_id && (
+                                    <DropdownMenuItem onClick={() => openCustomerPayment([cert])}>
+                                      <Wallet className="w-4 h-4 ml-2" />תשלום לקוח
+                                    </DropdownMenuItem>
+                                  )}
                                   <DropdownMenuItem onClick={() => handleDuplicate(cert)}>
                                     <Copy className="w-4 h-4 ml-2" />
                                     שכפל
@@ -1462,6 +1521,12 @@ export default function WeighingCertificates({ mode = 'sale' }) {
               <Button size="sm" variant="outline" className="h-10 px-3.5" title="עדכון מחירים" aria-label="עדכון מחירים"
                 disabled={selectedCertificates.size === 0} onClick={() => setBulkPriceOpen(true)}>
                 <Tag className="w-4 h-4" />
+              </Button>
+            )}
+            {!isPurchase && (
+              <Button size="sm" variant="outline" className="h-10 px-3.5" title="תשלום לקוח" aria-label="תשלום לקוח"
+                disabled={selectedCertificates.size === 0} onClick={() => openCustomerPayment((certificates || []).filter(c => selectedCertificates.has(c.id)))}>
+                <Wallet className="w-4 h-4" />
               </Button>
             )}
             <Button size="sm" variant="outline" className="h-10 px-3.5" title="שתף"
@@ -1757,6 +1822,25 @@ export default function WeighingCertificates({ mode = 'sale' }) {
         </DialogContent>
       </Dialog>
 
+      {!isPurchase && (
+        <>
+          <CustomerPaymentDialog
+            open={!!customerPayment}
+            onOpenChange={(o) => { if (!o) setCustomerPayment(null); }}
+            farmId={currentFarm?.id}
+            customers={customers}
+            defaultCustomerId={customerPayment?.customerId}
+            preselectCertIds={customerPayment?.certIds}
+            onSaved={() => { if (selectMode) exitSelectMode(); else setSelectedCertificates(new Set()); loadData(); }}
+          />
+          <CustomerPaymentsHistory
+            open={paymentsHistoryOpen}
+            onOpenChange={setPaymentsHistoryOpen}
+            farmId={currentFarm?.id}
+            onChanged={loadData}
+          />
+        </>
+      )}
     </div>
   );
 }

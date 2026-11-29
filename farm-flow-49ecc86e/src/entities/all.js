@@ -31,6 +31,7 @@ export const Product = createEntity('products');
 export const Customer = createEntity('customers');
 export const CustomerProductPricing = createEntity('customer_product_pricing');
 export const WeighingCertificate = createEntity('weighing_certificates');
+export const CustomerPayment = createEntity('customer_payments');
 export const WeighingItem = createEntity('weighing_items');
 export const PlotSeeding = createEntity('plot_seedings');
 export const CompanySettings = createEntity('company_settings');

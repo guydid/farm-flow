@@ -4823,6 +4823,8 @@ app.put('/api/pesticide-prices', authMiddleware, (req, res) => {
 
 // רכש ומכירות: הזמנות ותעודות משלוח (procurement.js). נרשם לפני הראוטים הגנריים /api/:entity
 const procurement = require('./procurement').registerProcurementRoutes(app, { db, getUser, authMiddleware, getFarmMember, NOW, uuidv4 });
+// תשלומי לקוחות: תשלום אחד שמשויך לתעודות שקילה שהוא סוגר (customerPayments.js). לפני /api/:entity
+require('./customerPayments').registerCustomerPaymentRoutes(app, { db, getUser, authMiddleware, getFarmMember, NOW, uuidv4 });
 // מכונות מצב בבעלות השרת — הראוטים הגנריים ו-MCP לא קופצים מצבים (stateGuards.js)
 const { makeStateGuards, GuardError } = require('./stateGuards');
 const stateGuards = makeStateGuards({ procurement, NOW });

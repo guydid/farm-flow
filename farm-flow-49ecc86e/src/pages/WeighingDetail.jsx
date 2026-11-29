@@ -75,7 +75,6 @@ export default function WeighingDetail({ mode = 'sale' }) {
   const [packagings, setPackagings] = useState([]);
   const [palletTypes, setPalletTypes] = useState([]);
   const [currentFarm, setCurrentFarm] = useState(null);
-  const [currentUserName, setCurrentUserName] = useState("");
   const [isLoading, setIsLoading] = useState(true);
   const [editingItem, setEditingItem] = useState(null);
   const [copyingItem, setCopyingItem] = useState(null);
@@ -214,7 +213,6 @@ export default function WeighingDetail({ mode = 'sale' }) {
     setIsLoading(true);
     try {
       const user = await getMeCached();
-      setCurrentUserName(user?.full_name || user?.email || "");
       if (!user.current_farm_id) {
         toast({ title: "שגיאה", description: "לא נמצא משק פעיל", variant: "destructive" });
         return;
@@ -892,8 +890,13 @@ export default function WeighingDetail({ mode = 'sale' }) {
           {!isPurchase && safeCertificate.id && (
             <CertificatePaymentsCard
               certificate={safeCertificate}
-              userName={currentUserName}
-              onSave={async (payments) => {
+              farmId={currentFarm?.id}
+              customers={customers}
+              onChanged={async () => {
+                const fresh = await WeighingCertificate.get(safeCertificate.id).catch(() => null);
+                if (fresh) setCertificate(c => ({ ...(c || {}), payments: fresh.payments || [], paid_amount: fresh.paid_amount, balance_due: fresh.balance_due, payment_status: fresh.payment_status }));
+              }}
+              onSaveManual={async (payments) => {
                 try {
                   const saved = await WeighingCertificate.update(safeCertificate.id, { payments });
                   setCertificate(c => ({ ...(c || {}), payments, ...(saved && typeof saved === 'object'

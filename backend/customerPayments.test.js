@@ -1,0 +1,84 @@
+// בדיקות לתשלומי לקוחות: תשלום אחד ששויך לכמה תעודות שקילה, כולל סגירה חלקית וביטול.
+//   node --test backend/customerPayments.test.js
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const { makeCustomerPaymentsCore } = require('./customerPayments');
+const { makeStateGuards } = require('./stateGuards');
+
+let Database;
+try { Database = require('better-sqlite3'); new Database(':memory:').close(); }
+catch { Database = require('node:sqlite').DatabaseSync; }
+
+const FARM = 'farm-1', OTHER = 'farm-2';
+
+function setup() {
+  const db = new Database(':memory:');
+  db.exec(`CREATE TABLE entities (id TEXT NOT NULL, entity_type TEXT NOT NULL, farm_id TEXT, data TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT, updated_at TEXT, PRIMARY KEY (id, entity_type));`);
+  const NOW = () => '2026-11-29T08:00:00.000Z';
+  const put = (type, id, data, farmId = FARM) => db.prepare('INSERT INTO entities (id, entity_type, farm_id, data, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(id, type, farmId, JSON.stringify(data), NOW(), NOW());
+  put('customers', 'cus-1', { name: 'לקוח א' });
+  put('customers', 'cus-2', { name: 'לקוח ב' });
+  put('weighing_certificates', 'c1', { customer_id: 'cus-1', date: '2026-11-01', total_amount: 1000 });
+  put('weighing_certificates', 'c2', { customer_id: 'cus-1', date: '2026-11-05', total_amount: 500, payments: [{ id: 'own', amount: 100 }] });
+  put('weighing_certificates', 'c3', { customer_id: 'cus-2', date: '2026-11-06', total_amount: 300 });
+  put('weighing_certificates', 'cx', { customer_id: 'cus-1', date: '2026-11-06', total_amount: 300 }, OTHER);
+  const core = makeCustomerPaymentsCore({ db, uuidv4: () => crypto.randomUUID(), NOW });
+  const cert = (id) => JSON.parse(db.prepare("SELECT data FROM entities WHERE entity_type = 'weighing_certificates' AND id = ?").get(id).data);
+  return { db, core, cert };
+}
+
+test('תשלום אחד סוגר תעודה במלואה ואת השנייה חלקית', () => {
+  const { core, cert } = setup();
+  const p = core.createPayment(FARM, 'tester', { customer_id: 'cus-1', amount: 1200, date: '2026-11-29', method: 'check', reference: '123',
+    allocations: [{ certificate_id: 'c1', amount: 1000 }, { certificate_id: 'c2', amount: 200 }] });
+  assert.equal(p.allocated_amount, 1200);
+  assert.equal(p.unallocated_amount, 0);
+  const c1 = cert('c1'), c2 = cert('c2');
+  assert.deepEqual([c1.paid_amount, c1.balance_due, c1.payment_status], [1000, 0, 'paid']);
+  assert.deepEqual([c2.paid_amount, c2.balance_due, c2.payment_status], [300, 200, 'partial']);
+  assert.equal(c2.payments.filter(x => x.customer_payment_id === p.id).length, 1);
+  assert.equal(c2.payments.find(x => x.customer_payment_id === p.id).reference, '123');
+});
+
+test('ביטול תשלום מחזיר את היתרות ומשאיר תשלומים אחרים', () => {
+  const { core, cert, db } = setup();
+  const p = core.createPayment(FARM, 't', { customer_id: 'cus-1', amount: 1200, allocations: [{ certificate_id: 'c1', amount: 1000 }, { certificate_id: 'c2', amount: 200 }] });
+  const r = core.deletePayment(FARM, 't', p.id);
+  assert.equal(r.certificates_updated, 2);
+  assert.deepEqual([cert('c1').balance_due, cert('c1').payment_status], [1000, 'unpaid']);
+  assert.deepEqual(cert('c2').payments.map(x => x.id), ['own']);
+  assert.equal(cert('c2').balance_due, 400);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM entities WHERE entity_type = 'customer_payments'").get().n, 0);
+});
+
+test('סכום שלא שויך נשמר כזכות', () => {
+  const { core } = setup();
+  const p = core.createPayment(FARM, 't', { customer_id: 'cus-1', amount: 1500, allocations: [{ certificate_id: 'c1', amount: 1000 }] });
+  assert.equal(p.unallocated_amount, 500);
+});
+
+test('ולידציות: לקוח אחר, משק אחר, מעל היתרה, מעל סכום התשלום — ושום דבר לא נכתב', () => {
+  const { core, cert } = setup();
+  assert.throws(() => core.createPayment(FARM, 't', { customer_id: 'cus-1', amount: 300, allocations: [{ certificate_id: 'c3', amount: 300 }] }), /לקוח אחר/);
+  assert.throws(() => core.createPayment(FARM, 't', { customer_id: 'cus-1', amount: 300, allocations: [{ certificate_id: 'cx', amount: 300 }] }), /לא נמצאה/);
+  assert.throws(() => core.createPayment(FARM, 't', { customer_id: 'cus-1', amount: 900, allocations: [{ certificate_id: 'c2', amount: 450 }] }), /גבוה מהיתרה/);
+  assert.throws(() => core.createPayment(FARM, 't', { customer_id: 'cus-1', amount: 500, allocations: [{ certificate_id: 'c1', amount: 600 }] }), /גבוה מסכום התשלום/);
+  assert.throws(() => core.createPayment(FARM, 't', { customer_id: 'cus-1', amount: 0 }), /גדול מאפס/);
+  assert.equal(cert('c1').payments, undefined);
+});
+
+test('stateGuards: שורות תשלום לקוח לא נמחקות בעריכה רגילה, ותעודה משויכת לא נמחקת', () => {
+  const { core, cert } = setup();
+  core.createPayment(FARM, 't', { customer_id: 'cus-1', amount: 300, allocations: [{ certificate_id: 'c2', amount: 300 }] });
+  const g = makeStateGuards({ procurement: null, NOW: () => '2026-11-29T08:00:00.000Z' });
+  const existing = { id: 'c2', ...cert('c2') };
+  const d = g.onUpdate('weighing_certificates', existing, { ...existing, payments: [] }, { via: 'rest' });
+  assert.equal(d.payments.length, 1);
+  assert.ok(d.payments[0].customer_payment_id);
+  assert.equal(d.balance_due, 200);
+  assert.throws(() => g.onDelete('weighing_certificates', { farm_id: FARM }, existing, { via: 'rest' }), /תשלום לקוח/);
+  assert.throws(() => g.onCreate('customer_payments', { amount: 1 }, { via: 'rest' }), /תשלום לקוח/);
+  assert.throws(() => g.onCreate('customer_payments', { amount: 1 }, { via: 'mcp' }), /תשלום לקוח/);
+});

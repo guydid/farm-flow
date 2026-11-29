@@ -8,6 +8,26 @@ class GuardError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+// תשלומים על תעודת שקילה: payments[] הוא מקור האמת; paid_amount / balance_due / payment_status נגזרים
+// כאן בכל כתיבה (גם כשרק total_amount משתנה), כך שהרשימה, הדוחות וה-MCP רואים יתרה עדכנית.
+function derivePayments(d) {
+  const payments = (Array.isArray(d.payments) ? d.payments : [])
+    .filter(p => p && typeof p === 'object' && round2(p.amount) !== 0)
+    .map(p => ({ ...p, amount: round2(p.amount) }));
+  const total = round2(d.total_amount);
+  const paid = round2(payments.reduce((s, p) => s + p.amount, 0));
+  const balance = round2(total - paid);
+  d.payments = payments;
+  d.paid_amount = paid;
+  d.balance_due = balance;
+  d.payment_status = paid <= 0 ? 'unpaid' : balance > 0.009 ? 'partial' : 'paid';
+  return d;
+}
+
+const CUSTOMER_PAYMENT_LOCKED = 'תשלום לקוח נרשם ומבוטל רק דרך "תשלום לקוח" בתעודות השקילה';
+
 function makeStateGuards({ procurement, NOW }) {
   const PROCUREMENT = new Set(['orders', 'order_items', 'delivery_notes', 'delivery_note_items']);
   const LOCKED = new Set(['lease_invoices']);           // only via /api/leases/:id/invoice, /api/lease-invoices/:id/*
@@ -17,27 +37,11 @@ function makeStateGuards({ procurement, NOW }) {
   const SENT_FIELDS = ['sent_to_bookkeeper_at', 'sent_to', 'sent_via', 'sent_manually', 'sent_marked_by'];
   const today = () => NOW().slice(0, 10);
   const keep = (target, source, fields) => { for (const k of fields) { if (k in source) target[k] = source[k]; else delete target[k]; } };
-  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
-
-  // תשלומים על תעודת שקילה: payments[] הוא מקור האמת; paid_amount / balance_due / payment_status נגזרים
-  // כאן בכל כתיבה (גם כשרק total_amount משתנה), כך שהרשימה, הדוחות וה-MCP רואים יתרה עדכנית.
-  function derivePayments(d) {
-    const payments = (Array.isArray(d.payments) ? d.payments : [])
-      .filter(p => p && typeof p === 'object' && round2(p.amount) !== 0)
-      .map(p => ({ ...p, amount: round2(p.amount) }));
-    const total = round2(d.total_amount);
-    const paid = round2(payments.reduce((s, p) => s + p.amount, 0));
-    const balance = round2(total - paid);
-    d.payments = payments;
-    d.paid_amount = paid;
-    d.balance_due = balance;
-    d.payment_status = paid <= 0 ? 'unpaid' : balance > 0.009 ? 'partial' : 'paid';
-    return d;
-  }
 
   function common(entity, { isAdmin, via }) {
     if (ADMIN_ONLY.has(entity) && !isAdmin) throw new GuardError(403, 'מצב המנוי נקבע ע"י מנהל המערכת');
     if (LOCKED.has(entity)) throw new GuardError(400, 'חשבוניות שכירות מופקות, משולמות ומבוטלות רק ממסך השכירויות');
+    if (entity === 'customer_payments') throw new GuardError(400, CUSTOMER_PAYMENT_LOCKED);
     if (PROCUREMENT.has(entity) && via === 'rest') throw new GuardError(400, 'הזמנות ותעודות משלוח מתעדכנות דרך /api/procurement');
   }
 
@@ -98,6 +102,10 @@ function makeStateGuards({ procurement, NOW }) {
       syncInvoiceSent(d, opts.by);
     } else if (entity === 'weighing_certificates') {
       keep(d, existing, ['maven_documents']);
+      // שורות שמקורן בתשלום לקוח (customer_payment_id) נשלטות ע"י customer_payments — לא נערכות/נמחקות מכאן
+      const linked = (Array.isArray(existing.payments) ? existing.payments : []).filter(p => p && p.customer_payment_id);
+      const own = (Array.isArray(d.payments) ? d.payments : []).filter(p => p && !p.customer_payment_id);
+      d.payments = [...linked, ...own];
       derivePayments(d);
     } else if (entity === 'seedings') {
       if (d.status !== existing.status) { delete d.status_auto; delete d.status_before_auto; } // שינוי ידני גובר על הנגזר
@@ -110,6 +118,9 @@ function makeStateGuards({ procurement, NOW }) {
     common(entity, { ...opts, via: 'delete' });
     if (entity === 'lease_payments' && data.invoice_id) {
       throw new GuardError(400, `החיוב כלול בחשבונית ${data.invoice_no || ''} — בטל את החשבונית קודם`.replace('  ', ' '));
+    }
+    if (entity === 'weighing_certificates' && (Array.isArray(data.payments) ? data.payments : []).some(p => p && p.customer_payment_id)) {
+      throw new GuardError(400, 'לתעודה משויך תשלום לקוח — בטל את התשלום קודם');
     }
     if (entity === 'order_items' || entity === 'delivery_note_items') {
       throw new GuardError(400, 'שורות הזמנה / תעודה נערכות מתוך ההזמנה או התעודה');
@@ -124,4 +135,4 @@ function makeStateGuards({ procurement, NOW }) {
   return { onCreate, onUpdate, onDelete, GuardError };
 }
 
-module.exports = { makeStateGuards, GuardError };
+module.exports = { makeStateGuards, GuardError, derivePayments };
