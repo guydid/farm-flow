@@ -68,7 +68,9 @@ export default function WeighingCertificates({ mode = 'sale' }) {
   const [customers, setCustomers] = useState([]);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [editingCertificate, setEditingCertificate] = useState(null);
-  const [showArchived, setShowArchived] = useState(false);
+  const archivedKey = `weighing_show_archived_${isPurchase ? 'purchase' : 'sale'}`;
+  const [showArchived, setShowArchived] = useState(() => { try { return localStorage.getItem(archivedKey) === "1"; } catch { return false; } });
+  useEffect(() => { try { localStorage.setItem(archivedKey, showArchived ? "1" : "0"); } catch { /* ignore */ } }, [showArchived, archivedKey]);
   // const [showFilters, setShowFilters] = useState(false); // Filters are now always visible, no need for state
   const [currentFarm, setCurrentFarm] = useState(null);
   const [selectedCertificates, setSelectedCertificates] = useState(new Set());
@@ -113,14 +115,28 @@ export default function WeighingCertificates({ mode = 'sale' }) {
 
   const [isMobile, setIsMobile] = useState(false);
 
-  const [filters, setFilters] = useState({
-    status: "all",
-    customer: "",
-    date_from: "",
-    date_to: "",
-    delivery_note: "all", // New filter
-    payment: "all", // all | open (יתרה לתשלום) | unpaid | partial | paid
+  // הסינון נשמר (לכל מסך בנפרד) ונשאר עד שמנקים אותו — גם במעבר לתעודה וחזרה ובריענון
+  const filtersKey = `weighing_filters_${isPurchase ? 'purchase' : 'sale'}`;
+  const [filters, setFilters] = useState(() => {
+    const base = {
+      status: "all",
+      customer: "",
+      date_from: "",
+      date_to: "",
+      delivery_note: "all",
+      payment: "all", // all | open (יתרה לתשלום) | unpaid | partial | paid
+    };
+    try {
+      const saved = JSON.parse(localStorage.getItem(filtersKey) || "null");
+      if (saved && typeof saved === "object") {
+        for (const k of Object.keys(base)) if (typeof saved[k] === "string") base[k] = saved[k];
+      }
+    } catch { /* ignore */ }
+    return base;
   });
+  useEffect(() => {
+    try { localStorage.setItem(filtersKey, JSON.stringify(filters)); } catch { /* ignore */ }
+  }, [filters, filtersKey]);
   const [filtersOpen, setFiltersOpen] = useState(false);
   // תשלום לקוח: { customerId, certIds } כשהדיאלוג פתוח
   const [customerPayment, setCustomerPayment] = useState(null);
