@@ -86,7 +86,9 @@ export default function CustomerPaymentDialog({ open, onOpenChange, farmId, cust
           .map(c => ({ ...c,
             _balance: paymentSummary(editId ? { ...c, payments: (c.payments || []).filter(p => p?.customer_payment_id !== editId) } : c).balance,
             _closedNow: paymentSummary(c).balance <= 0.009 }))
-          .filter(c => (Number(c.total_amount) || 0) > 0 && c._balance > 0.009)
+          // תעודות שהושלמו לא מוצגות — אלא אם התשלום הנערך כבר משויך אליהן (כדי שהשיוך לא יימחק בשמירה)
+          .filter(c => (Number(c.total_amount) || 0) > 0 && c._balance > 0.009
+            && (c.status !== "completed" || (editId && (c.payments || []).some(p => p?.customer_payment_id === editId))))
           .sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
         setCerts(openCerts);
         if (editId) {
