@@ -587,9 +587,11 @@ export default function WeighingCertificates({ mode = 'sale' }) {
     const activeCerts = certsArray.filter(cert => {
       if (!cert) return false;
       const isArchived = cert.status === 'completed' || cert.status === 'shipped';
-      // ברירת מחדל: כל הסטטוסים (טיוטה / הושלם / נשלח). "ארכיון" מצמצם להושלם/נשלח בלבד.
-      if (filters.status !== 'all') return true;
-      return showArchived ? isArchived : true;
+      // סינון מפורש לסטטוס שהוא ארכיוני (הושלם/נשלח) מציג אותו גם מחוץ לתצוגת הארכיון
+      if (filters.status === 'completed' || filters.status === 'shipped') return true;
+      // סינון לפי תשלום חוצה ארכיון — התשלום מגיע בד"כ אחרי שהתעודה נשלחה
+      if (!isPurchase && filters.payment !== 'all') return true;
+      return showArchived ? isArchived : !isArchived;
     });
 
     const filtered = activeCerts.filter(cert => {
@@ -889,7 +891,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                  )}
                  <Button variant="outline" onClick={() => setShowArchived(prev => !prev)}>
                     <Archive className="w-4 h-4 ml-2" />
-                    {showArchived ? "כל התעודות" : "ארכיון"}
+                    {showArchived ? "תעודות פתוחות" : "ארכיון"}
                  </Button>
                  <Button onClick={handleCreateNewCertificate}>
                     <Plus className="w-4 h-4 ml-2" />
