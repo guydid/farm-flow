@@ -42,10 +42,12 @@ function autoAllocate(amount, certs) {
 }
 
 /**
+ * editPayment — תשלום קיים: הדיאלוג עורך רק את השיוך שלו לתעודות (סכום/לקוח/פרטים נעולים).
  * תשלום לקוח: מזינים תשלום אחד ומסמנים אילו תעודות שקילה הוא סוגר (אוטומטית מהישנה לחדשה, או ידנית).
  * התעודה האחרונה יכולה להיסגר חלקית; סכום שלא שויך נשמר כזכות ללקוח.
  */
-export default function CustomerPaymentDialog({ open, onOpenChange, farmId, customers, defaultCustomerId, preselectCertIds, onSaved }) {
+export default function CustomerPaymentDialog({ open, onOpenChange, farmId, customers, defaultCustomerId, preselectCertIds, onSaved, editPayment }) {
+  const editId = editPayment?.id || null;
   const preKey = (Array.isArray(preselectCertIds) ? preselectCertIds : []).join(",");
   const { toast } = useToast();
   const [customerId, setCustomerId] = useState("");
@@ -62,10 +64,15 @@ export default function CustomerPaymentDialog({ open, onOpenChange, farmId, cust
 
   useEffect(() => {
     if (!open) return;
-    setCustomerId(defaultCustomerId || "");
-    setAmount(""); setAmountTouched(false); setAlloc({});
+    if (editPayment) {
+      setCustomerId(editPayment.customer_id || "");
+      setAmount(String(editPayment.amount || "")); setAmountTouched(true); setAlloc({});
+    } else {
+      setCustomerId(defaultCustomerId || "");
+      setAmount(""); setAmountTouched(false); setAlloc({});
+    }
     setDate(format(new Date(), "yyyy-MM-dd")); setMethod("bank_transfer"); setReference(""); setNotes("");
-  }, [open, defaultCustomerId]);
+  }, [open, defaultCustomerId, editId]);
 
   useEffect(() => {
     if (!open || !customerId || !farmId) { setCerts([]); return; }
@@ -75,10 +82,16 @@ export default function CustomerPaymentDialog({ open, onOpenChange, farmId, cust
       .then(rows => {
         if (cancelled) return;
         const openCerts = (Array.isArray(rows) ? rows : [])
-          .map(c => ({ ...c, _balance: paymentSummary(c).balance }))
+          // בעריכת שיוך: היתרה הזמינה לא כוללת את מה שהתשלום הזה כבר שייך לתעודה
+          .map(c => ({ ...c, _balance: paymentSummary(editId ? { ...c, payments: (c.payments || []).filter(p => p?.customer_payment_id !== editId) } : c).balance }))
           .filter(c => (Number(c.total_amount) || 0) > 0 && c._balance > 0.009)
           .sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
         setCerts(openCerts);
+        if (editId) {
+          const ok = new Set(openCerts.map(c => c.id));
+          setAlloc(Object.fromEntries((editPayment.allocations || []).filter(a => ok.has(a.certificate_id)).map(a => [a.certificate_id, String(a.amount)])));
+          return;
+        }
         const ids = preKey ? preKey.split(",") : [];
         const pre = customerId === defaultCustomerId ? openCerts.filter(c => ids.includes(c.id)) : [];
         setAlloc(Object.fromEntries(pre.map(c => [c.id, String(c._balance)])));
@@ -86,7 +99,7 @@ export default function CustomerPaymentDialog({ open, onOpenChange, farmId, cust
       .catch(() => !cancelled && setCerts([]))
       .finally(() => !cancelled && setLoading(false));
     return () => { cancelled = true; };
-  }, [open, customerId, farmId, preKey, defaultCustomerId]);
+  }, [open, customerId, farmId, preKey, defaultCustomerId, editId]);
 
   const allocNum = (id) => round2(alloc[id]);
   const allocated = useMemo(() => round2(Object.keys(alloc).reduce((s, id) => s + allocNum(id), 0)), [alloc]);
@@ -118,6 +131,7 @@ export default function CustomerPaymentDialog({ open, onOpenChange, farmId, cust
 
   const handleSave = async () => {
     if (!canSave) return;
+    if (editId) return saveAllocations();
     if (unallocated > 0.009 && !window.confirm(`${money(unallocated)} מהתשלום לא שויכו לתעודות ויישמרו כזכות ללקוח. להמשיך?`)) return;
     setSaving(true);
     try {
@@ -141,15 +155,39 @@ export default function CustomerPaymentDialog({ open, onOpenChange, farmId, cust
     }
   };
 
+  const saveAllocations = async () => {
+    setSaving(true);
+    try {
+      const allocations = certs.filter(c => allocNum(c.id) > 0).map(c => ({ certificate_id: c.id, amount: allocNum(c.id) }));
+      const saved = await apiFetch(`${BASE_URL}/customer-payments/${editId}/allocations?farm_id=${encodeURIComponent(farmId || "")}`, { method: "PUT", body: JSON.stringify({ farm_id: farmId, allocations }) });
+      toast({ title: "השיוך עודכן", description: `${allocations.length} תעודות · שויך ${money(allocated)}${unallocated > 0.009 ? ` · זכות ${money(unallocated)}` : ""}` });
+      onSaved?.(saved);
+      onOpenChange(false);
+    } catch (e) {
+      toast({ title: "שגיאה בעדכון השיוך", description: e?.message, variant: "destructive" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <Dialog open={open} onOpenChange={(o) => !saving && onOpenChange(o)}>
       <DialogContent dir="rtl" className="max-w-2xl max-h-[92vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>תשלום לקוח</DialogTitle>
-          <DialogDescription>הזן את התשלום וסמן אילו תעודות הוא סוגר. הקלדת סכום מחלקת אותו אוטומטית מהתעודה הישנה לחדשה.</DialogDescription>
+          <DialogTitle>{editId ? "שיוך תשלום לתעודות" : "תשלום לקוח"}</DialogTitle>
+          <DialogDescription>{editId
+            ? "סמן אילו תעודות התשלום סוגר. \"סמן הכל\" מחלק את הסכום מהתעודה הישנה לחדשה; מה שלא משויך נשאר כזכות ללקוח."
+            : "הזן את התשלום וסמן אילו תעודות הוא סוגר. הקלדת סכום מחלקת אותו אוטומטית מהתעודה הישנה לחדשה."}</DialogDescription>
         </DialogHeader>
 
         <div className="space-y-3">
+          {editId ? (
+            <div className="rounded-lg bg-gray-50 px-3 py-2 text-sm">
+              <span className="font-semibold">{editPayment.customer_name || "—"}</span>
+              <span className="font-bold tabular-nums mx-2">{money(editPayment.amount)}</span>
+              <span className="text-xs text-gray-500">{fmtDate(editPayment.date)} · {METHOD_HE[editPayment.method] || editPayment.method}{editPayment.reference ? ` · אסמכתא ${editPayment.reference}` : ""}</span>
+            </div>
+          ) : (<>
           <div>
             <Label>לקוח *</Label>
             <EntitySelect className="mt-1" options={customers} value={customerId} onValueChange={(v) => { setCustomerId(v); setAlloc({}); setAmount(""); setAmountTouched(false); }} placeholder="בחר לקוח..." />
@@ -183,6 +221,7 @@ export default function CustomerPaymentDialog({ open, onOpenChange, farmId, cust
             <Label htmlFor="cp-notes">הערה</Label>
             <Input id="cp-notes" value={notes} onChange={e => setNotes(e.target.value)} className="mt-1" />
           </div>
+          </>)}
 
           {customerId && (
             <div className="rounded-lg border">
@@ -256,7 +295,7 @@ export default function CustomerPaymentDialog({ open, onOpenChange, farmId, cust
         <DialogFooter className="gap-2">
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>ביטול</Button>
           <Button onClick={handleSave} disabled={!canSave}>
-            {saving && <Loader2 className="w-4 h-4 ml-2 animate-spin" />}שמור תשלום
+            {saving && <Loader2 className="w-4 h-4 ml-2 animate-spin" />}{editId ? "שמור שיוך" : "שמור תשלום"}
           </Button>
         </DialogFooter>
       </DialogContent>

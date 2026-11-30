@@ -3,11 +3,11 @@ import { format } from "date-fns";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Loader2, Trash2 } from "lucide-react";
+import { Loader2, Trash2, Link2 } from "lucide-react";
 import { CustomerPayment } from "@/entities/all";
 import { apiFetch, BASE_URL } from "@/api/localClient";
 import { useToast } from "@/components/ui/use-toast";
-import { METHOD_HE, money } from "./CustomerPaymentDialog";
+import CustomerPaymentDialog, { METHOD_HE, money } from "./CustomerPaymentDialog";
 
 const fmtDate = (d) => { try { return format(new Date(d), "dd/MM/yyyy"); } catch { return d || ""; } };
 
@@ -18,13 +18,14 @@ export async function cancelCustomerPayment(payment, farmId) {
   return true;
 }
 
-/** היסטוריית תשלומי לקוחות — עם השיוך לתעודות וביטול תשלום. */
+/** היסטוריית תשלומי לקוחות — עם השיוך לתעודות, שינוי השיוך וביטול תשלום. */
 export default function CustomerPaymentsHistory({ open, onOpenChange, farmId, onChanged }) {
   const { toast } = useToast();
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(false);
   const [q, setQ] = useState("");
   const [busyId, setBusyId] = useState(null);
+  const [allocating, setAllocating] = useState(null); // תשלום שהשיוך שלו נערך
 
   const load = () => {
     if (!farmId) return;
@@ -81,11 +82,15 @@ export default function CustomerPaymentsHistory({ open, onOpenChange, farmId, on
                     <div className="text-xs text-gray-600 mt-1">
                       {(p.allocations || []).length
                         ? (p.allocations || []).map(a => `#${a.certificate_number} ${money(a.amount)}`).join(" · ")
-                        : "לא שויך לתעודות"}
+                        : <span className="text-blue-700">לא שויך לתעודות</span>}
                       {Number(p.unallocated_amount) > 0.009 && <span className="text-blue-700"> · זכות {money(p.unallocated_amount)}</span>}
                     </div>
                     {p.notes && <div className="text-xs text-gray-500 mt-0.5">{p.notes}</div>}
                   </div>
+                  <Button variant="outline" size="sm" className="h-9 shrink-0" disabled={!!busyId} onClick={() => setAllocating(p)}
+                    title="שייך את התשלום לתעודות או שנה את השיוך">
+                    <Link2 className="w-4 h-4 sm:ml-1" /><span className="hidden sm:inline">שייך תעודות</span>
+                  </Button>
                   <Button variant="ghost" size="icon" aria-label="בטל תשלום" className="h-9 w-9 text-gray-400 hover:text-red-600 shrink-0"
                     disabled={!!busyId} onClick={() => handleCancel(p)}>
                     {busyId === p.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
@@ -96,6 +101,16 @@ export default function CustomerPaymentsHistory({ open, onOpenChange, farmId, on
           </ul>
         )}
       </DialogContent>
+      <CustomerPaymentDialog
+        open={!!allocating}
+        onOpenChange={(o) => { if (!o) setAllocating(null); }}
+        farmId={farmId}
+        editPayment={allocating}
+        onSaved={(saved) => {
+          if (saved?.id) setRows(prev => prev.map(x => x.id === saved.id ? { ...x, ...saved } : x));
+          onChanged?.();
+        }}
+      />
     </Dialog>
   );
 }

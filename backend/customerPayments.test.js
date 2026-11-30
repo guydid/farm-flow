@@ -82,3 +82,33 @@ test('stateGuards: שורות תשלום לקוח לא נמחקות בעריכה
   assert.throws(() => g.onCreate('customer_payments', { amount: 1 }, { via: 'rest' }), /תשלום לקוח/);
   assert.throws(() => g.onCreate('customer_payments', { amount: 1 }, { via: 'mcp' }), /תשלום לקוח/);
 });
+
+test('שיוך מחדש של תשלום קיים: זכות משויכת לתעודה, שינוי סכום והסרה', () => {
+  const { core, cert, db } = setup();
+  const p = core.createPayment(FARM, 't', { customer_id: 'cus-1', amount: 1200 });
+  assert.equal(p.unallocated_amount, 1200);
+  // שיוך הזכות לשתי תעודות
+  let r = core.setAllocations(FARM, 't', p.id, [{ certificate_id: 'c1', amount: 1000 }, { certificate_id: 'c2', amount: 200 }]);
+  assert.deepEqual([r.allocated_amount, r.unallocated_amount], [1200, 0]);
+  assert.equal(cert('c1').payment_status, 'paid');
+  assert.equal(cert('c2').balance_due, 200);
+  // שינוי: c2 עולה ל-400 (היתרה הזמינה לא סופרת את השורה הקיימת של התשלום הזה), c1 יורד ל-800
+  r = core.setAllocations(FARM, 't', p.id, [{ certificate_id: 'c1', amount: 800 }, { certificate_id: 'c2', amount: 400 }]);
+  assert.deepEqual([cert('c1').balance_due, cert('c2').balance_due, cert('c2').payment_status], [200, 0, 'paid']);
+  assert.equal(cert('c2').payments.filter(x => x.customer_payment_id === p.id).length, 1);
+  // הסרת c1
+  r = core.setAllocations(FARM, 't', p.id, [{ certificate_id: 'c2', amount: 400 }]);
+  assert.equal(r.unallocated_amount, 800);
+  assert.equal(cert('c1').payment_status, 'unpaid');
+  assert.equal((cert('c1').payments || []).length, 0);
+  const rec = JSON.parse(db.prepare("SELECT data FROM entities WHERE entity_type = 'customer_payments' AND id = ?").get(p.id).data);
+  assert.equal(rec.allocations.length, 1);
+  assert.equal(rec.amount, 1200);
+  // ולידציות
+  assert.throws(() => core.setAllocations(FARM, 't', p.id, [{ certificate_id: 'c1', amount: 1000 }, { certificate_id: 'c2', amount: 400 }]), /גבוה מסכום התשלום/);
+  assert.throws(() => core.setAllocations(FARM, 't', p.id, [{ certificate_id: 'c3', amount: 100 }]), /לקוח אחר/);
+  assert.throws(() => core.setAllocations(FARM, 't', 'nope', []), /לא נמצא/);
+  // ביטול אחרי שיוך מחדש מנקה הכל
+  core.deletePayment(FARM, 't', p.id);
+  assert.equal(cert('c2').balance_due, 400);
+});

@@ -4,7 +4,7 @@
 // לכל שיוך נוספת שורה ב-payments[] של התעודה עם customer_payment_id, והשדות הנגזרים
 // (paid_amount / balance_due / payment_status) מחושבים מחדש (stateGuards.derivePayments).
 // שיוך חלקי אפשרי (התעודה האחרונה נסגרת חלקית); סכום שלא שויך נשמר כ-unallocated (זכות ללקוח).
-// ביטול התשלום מסיר את השורות מכל התעודות. הכל בטרנזקציה אחת.
+// אפשר לשנות את השיוך אחר כך (PUT /:id/allocations). ביטול התשלום מסיר את השורות מכל התעודות. הכל בטרנזקציה אחת.
 // הראוטים הגנריים (/api/customer_payments) חסומים לכתיבה ב-stateGuards.
 
 const { derivePayments } = require('./stateGuards');
@@ -24,6 +24,33 @@ function makeCustomerPaymentsCore({ db, uuidv4, NOW }) {
   const certNo = (c) => c.reference_number || c.certificate_number || String(c.id).slice(-5);
   const tx = (fn) => { db.exec('BEGIN'); try { const out = fn(); db.exec('COMMIT'); return out; } catch (e) { try { db.exec('ROLLBACK'); } catch { /* ignore */ } throw e; } };
 
+  // שיוכים מבוקשים → [{cert, amount}] אחרי בדיקה. excludeId: תשלום ששורותיו לא נספרות ביתרה (עריכת שיוך)
+  function validateAllocations(farmId, customerId, rawList, excludeId) {
+    const raw = Array.isArray(rawList) ? rawList : [];
+    const seen = new Set();
+    const out = [];
+    for (const a of raw) {
+      const certId = String(a?.certificate_id || '');
+      const amt = round2(a?.amount);
+      if (!certId || !(amt > 0)) continue;
+      if (seen.has(certId)) fail('תעודה מופיעה פעמיים בשיוך');
+      seen.add(certId);
+      const cert = getRow('weighing_certificates', certId, farmId);
+      if (!cert) fail(`תעודה לא נמצאה: ${certId}`);
+      if (cert.customer_id !== customerId) fail(`תעודה ${certNo(cert)} שייכת ללקוח אחר`);
+      const pays = (Array.isArray(cert.payments) ? cert.payments : []).filter(p => !(excludeId && p && p.customer_payment_id === excludeId));
+      const balance = round2(derivePayments({ ...cert, payments: pays }).balance_due);
+      if (amt > balance + 0.009) fail(`הסכום לתעודה ${certNo(cert)} (${amt}) גבוה מהיתרה שלה (${balance})`);
+      out.push({ cert, amount: amt });
+    }
+    return out;
+  }
+  const linkedCertIds = (farmId, payment) => {
+    const ids = new Set((payment.allocations || []).map(a => a.certificate_id));
+    db.prepare(`SELECT id FROM entities WHERE entity_type = 'weighing_certificates' AND farm_id = ? AND data LIKE ?`).all(farmId, `%${payment.id}%`).forEach(r => ids.add(r.id));
+    return ids;
+  };
+
   function createPayment(farmId, by, body = {}) {
     const customerId = String(body.customer_id || '');
     const customer = getRow('customers', customerId, farmId);
@@ -35,22 +62,7 @@ function makeCustomerPaymentsCore({ db, uuidv4, NOW }) {
     const reference = String(body.reference || '').trim().slice(0, 100);
     const notes = String(body.notes || '').trim().slice(0, 500);
 
-    const raw = Array.isArray(body.allocations) ? body.allocations : [];
-    const seen = new Set();
-    const allocations = [];
-    for (const a of raw) {
-      const certId = String(a?.certificate_id || '');
-      const amt = round2(a?.amount);
-      if (!certId || !(amt > 0)) continue;
-      if (seen.has(certId)) fail('תעודה מופיעה פעמיים בשיוך');
-      seen.add(certId);
-      const cert = getRow('weighing_certificates', certId, farmId);
-      if (!cert) fail(`תעודה לא נמצאה: ${certId}`);
-      if (cert.customer_id !== customerId) fail(`תעודה ${certNo(cert)} שייכת ללקוח אחר`);
-      const balance = round2(derivePayments({ ...cert }).balance_due);
-      if (amt > balance + 0.009) fail(`הסכום לתעודה ${certNo(cert)} (${amt}) גבוה מהיתרה שלה (${balance})`);
-      allocations.push({ cert, amount: amt });
-    }
+    const allocations = validateAllocations(farmId, customerId, body.allocations, null);
     const allocated = round2(allocations.reduce((s, a) => s + a.amount, 0));
     if (allocated > amount + 0.009) fail(`סכום השיוך (${allocated}) גבוה מסכום התשלום (${amount})`);
 
@@ -78,14 +90,50 @@ function makeCustomerPaymentsCore({ db, uuidv4, NOW }) {
     });
   }
 
+  // החלפת השיוך של תשלום קיים לתעודות (הוספה / שינוי סכום / הסרה). סכום התשלום עצמו לא משתנה.
+  function setAllocations(farmId, by, id, rawAllocations) {
+    const payment = getRow('customer_payments', id, farmId);
+    if (!payment) fail('תשלום לא נמצא', 404);
+    const amount = round2(payment.amount);
+    const allocations = validateAllocations(farmId, payment.customer_id, rawAllocations, id);
+    const allocated = round2(allocations.reduce((s, a) => s + a.amount, 0));
+    if (allocated > amount + 0.009) fail(`סכום השיוך (${allocated}) גבוה מסכום התשלום (${amount})`);
+    return tx(() => {
+      const now = NOW();
+      const byCert = new Map(allocations.map(a => [a.cert.id, a.amount]));
+      const certIds = linkedCertIds(farmId, payment);
+      for (const a of allocations) certIds.add(a.cert.id);
+      for (const certId of certIds) {
+        const cert = getRow('weighing_certificates', certId, farmId);
+        if (!cert) continue;
+        const before = Array.isArray(cert.payments) ? cert.payments : [];
+        const prevRow = before.find(p => p && p.customer_payment_id === id);
+        const rest = before.filter(p => !(p && p.customer_payment_id === id));
+        const amt = byCert.get(certId);
+        if (!amt && !prevRow) continue;
+        const payments = amt ? [...rest, {
+          id: prevRow?.id || uuidv4(), customer_payment_id: id, date: payment.date, amount: amt,
+          method: payment.method, reference: payment.reference || '', notes: payment.notes || '',
+          created_at: prevRow?.created_at || now, created_by: prevRow?.created_by || by || '',
+        }] : rest;
+        writeData('weighing_certificates', cert.id, derivePayments({ ...cert, payments }));
+      }
+      const record = {
+        ...payment,
+        allocations: allocations.map(a => ({ certificate_id: a.cert.id, certificate_number: certNo(a.cert), date: a.cert.date || null, amount: a.amount })),
+        allocated_amount: allocated, unallocated_amount: round2(amount - allocated),
+        updated_by: by || '',
+      };
+      writeData('customer_payments', id, record);
+      return { ...record, id, farm_id: farmId, updated_at: now };
+    });
+  }
+
   function deletePayment(farmId, by, id) {
     const payment = getRow('customer_payments', id, farmId);
     if (!payment) fail('תשלום לא נמצא', 404);
     return tx(() => {
-      const certIds = new Set((payment.allocations || []).map(a => a.certificate_id));
-      // גם תעודות שאינן ברשימה (ליתר ביטחון) — לפי customer_payment_id
-      const linked = db.prepare(`SELECT * FROM entities WHERE entity_type = 'weighing_certificates' AND farm_id = ? AND data LIKE ?`).all(farmId, `%${id}%`).map(parse);
-      for (const c of linked) certIds.add(c.id);
+      const certIds = linkedCertIds(farmId, payment);
       let touched = 0;
       for (const certId of certIds) {
         const cert = getRow('weighing_certificates', certId, farmId);
@@ -101,7 +149,7 @@ function makeCustomerPaymentsCore({ db, uuidv4, NOW }) {
     });
   }
 
-  return { createPayment, deletePayment };
+  return { createPayment, setAllocations, deletePayment };
 }
 
 function registerCustomerPaymentRoutes(app, deps) {
@@ -123,6 +171,7 @@ function registerCustomerPaymentRoutes(app, deps) {
     catch (e) { if (e.status) return res.status(e.status).json({ error: e.message }); console.error('[customer-payments]', req.method, req.path, e); res.status(500).json({ error: 'Server error' }); }
   };
   app.post('/api/customer-payments', authMiddleware, wrap((ctx, req) => core.createPayment(ctx.farmId, ctx.by, req.body || {})));
+  app.put('/api/customer-payments/:id/allocations', authMiddleware, wrap((ctx, req) => core.setAllocations(ctx.farmId, ctx.by, req.params.id, req.body?.allocations)));
   app.delete('/api/customer-payments/:id', authMiddleware, wrap((ctx, req) => core.deletePayment(ctx.farmId, ctx.by, req.params.id)));
   return core;
 }
