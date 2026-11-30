@@ -39,6 +39,7 @@ import { DateInput } from "@/components/ui/date-input";
 import { PaymentStatusBadge, paymentSummary } from "../components/weighing/CertificatePaymentsCard";
 import CustomerPaymentDialog from "../components/weighing/CustomerPaymentDialog";
 import CustomerPaymentsHistory from "../components/weighing/CustomerPaymentsHistory";
+import CustomerLedgerReport from "../components/weighing/CustomerLedgerReport";
 // mode="purchase" — רשימת תעודות כניסה (קליטת תוצרת מחקלאי/ספק) באותו פורמט: entry_certificates /
 // entry_items, ספק במקום לקוח (בתוך המסך בשדות customer_*, מתורגם בטעינה וביצירה), בלי תעודות משלוח.
 const LIST_MODES = {
@@ -141,6 +142,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
   // תשלום לקוח: { customerId, certIds } כשהדיאלוג פתוח
   const [customerPayment, setCustomerPayment] = useState(null);
   const [paymentsHistoryOpen, setPaymentsHistoryOpen] = useState(false);
+  const [ledgerOpen, setLedgerOpen] = useState(false);
   const openCustomerPayment = (certs = []) => {
     const list = (Array.isArray(certs) ? certs : []).filter(Boolean);
     const customerIds = [...new Set(list.map(c => c.customer_id).filter(Boolean))];
@@ -886,6 +888,9 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                        <DropdownMenuItem onClick={() => setPaymentsHistoryOpen(true)}>
                          <FileText className="w-4 h-4 ml-2" />תשלומי לקוחות
                        </DropdownMenuItem>
+                       <DropdownMenuItem onClick={() => setLedgerOpen(true)}>
+                         <BarChart3 className="w-4 h-4 ml-2" />דוח תנועות לקוח
+                       </DropdownMenuItem>
                      </DropdownMenuContent>
                    </DropdownMenu>
                  )}
@@ -916,6 +921,9 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                   </Button>
                   <Button variant="outline" size="sm" className="h-9" onClick={() => setPaymentsHistoryOpen(true)}>
                     <FileText className="w-4 h-4 ml-2" />תשלומי לקוחות
+                  </Button>
+                  <Button variant="outline" size="sm" className="h-9 col-span-2" onClick={() => setLedgerOpen(true)}>
+                    <BarChart3 className="w-4 h-4 ml-2" />דוח תנועות לקוח
                   </Button>
                 </div>
               )}
@@ -1854,6 +1862,13 @@ export default function WeighingCertificates({ mode = 'sale' }) {
             onOpenChange={setPaymentsHistoryOpen}
             farmId={currentFarm?.id}
             onChanged={loadData}
+          />
+          <CustomerLedgerReport
+            open={ledgerOpen}
+            onOpenChange={setLedgerOpen}
+            farmId={currentFarm?.id}
+            farmName={currentFarm?.name}
+            customers={customers}
           />
         </>
       )}
