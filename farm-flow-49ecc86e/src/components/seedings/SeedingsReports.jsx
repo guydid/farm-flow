@@ -37,6 +37,13 @@ const GROUP_BY = [
   { value: "month", label: "חודש" },
 ];
 const NO_CROP = "ללא סוג גידול";
+// קטיף לפי מוצר (חוצה מזרעים): רמת הפירוט של "מוצר"
+const PRODUCT_LEVELS = [
+  { value: "crop", label: "גידול" },
+  { value: "variety", label: "גידול וזן" },
+  { value: "quality", label: "גידול, זן ואיכות" },
+  { value: "packaging", label: "גידול, זן ואריזה" },
+];
 const iso = (d) => format(d, "yyyy-MM-dd");
 const DATE_PRESETS = [
   { key: "30d", label: "30 יום", range: () => [iso(subDays(new Date(), 29)), iso(new Date())] },
@@ -136,6 +143,7 @@ export default function SeedingsReports() {
   // בנייד המסננים סגורים כברירת מחדל כדי שהנתונים יופיעו מיד
   const [showFilters, setShowFilters] = useState(() => typeof window === "undefined" || window.innerWidth >= 768);
   const [groupBy, setGroupBy] = useState("crop");
+  const [productLevel, setProductLevel] = useState("variety");
   const [tab, setTab] = useState("summary");
   const [filters, setFilters] = useState(EMPTY_FILTERS);
   const { toast } = useToast();
@@ -373,6 +381,37 @@ export default function SeedingsReports() {
     return rows;
   }, [filtered, groupBy]);
 
+  // ── קטיף לפי מוצר: סיכום כל הקטיפים מכל המזרעים לפי גידול / זן / איכות / אריזה, עם סיכום ביניים לגידול ──
+  const productRows = useMemo(() => {
+    const map = new Map();
+    const totalKg = filtered.harvests.reduce((t, h) => t + harvestKg(h), 0);
+    for (const h of filtered.harvests) {
+      const crop = cropOf(h.seeding_id);
+      const variety = productLevel === "crop" ? "" : (h.variety || "ללא זן");
+      const extra = productLevel === "quality" ? (h.quality || "ללא איכות") : productLevel === "packaging" ? (h.packaging || "ללא אריזה") : "";
+      const key = [crop, variety, extra].join("|");
+      if (!map.has(key)) map.set(key, { key, crop, variety, extra, seedings: new Set(), harvests: 0, packages: 0, kg: 0, revenue: 0 });
+      const g = map.get(key);
+      g.seedings.add(h.seeding_id); g.harvests += 1;
+      g.packages += num(h.package_count); g.kg += harvestKg(h); g.revenue += harvestRevenue(h);
+    }
+    const byCrop = new Map();
+    [...map.values()].forEach(g => { if (!byCrop.has(g.crop)) byCrop.set(g.crop, []); byCrop.get(g.crop).push(g); });
+    const finish = (g) => ({ ...g, seedingCount: g.seedings.size, share: totalKg > 0 ? (g.kg / totalKg) * 100 : 0 });
+    const crops = [...byCrop.entries()].sort((a, b) => a[0].localeCompare(b[0], "he"));
+    const rows = [];
+    for (const [crop, list] of crops) {
+      list.sort((a, b) => b.kg - a.kg || a.variety.localeCompare(b.variety, "he") || a.extra.localeCompare(b.extra, "he"));
+      list.forEach(g => rows.push(finish(g)));
+      if (productLevel !== "crop" && list.length > 1) {
+        const sub = { key: `${crop}|__sub__`, crop, variety: "", extra: "", isSub: true, seedings: new Set(), harvests: 0, packages: 0, kg: 0, revenue: 0 };
+        list.forEach(g => { g.seedings.forEach(id => sub.seedings.add(id)); sub.harvests += g.harvests; sub.packages += g.packages; sub.kg += g.kg; sub.revenue += g.revenue; });
+        rows.push(finish(sub));
+      }
+    }
+    return rows;
+  }, [filtered, productLevel]);
+
   const uniqueActivityTypes = useMemo(
     () => [...new Set(data.activities.map(a => a.activity_type).filter(Boolean))].sort((a, b) => a.localeCompare(b, "he")),
     [data.activities]);
@@ -415,6 +454,30 @@ export default function SeedingsReports() {
       rows: groups,
       key: g => g.key,
     },
+    products: (() => {
+      const lvl = productLevel;
+      const leaf = productRows.filter(r => !r.isSub);
+      const sum = (f) => leaf.reduce((t, r) => t + f(r), 0);
+      const allSeedings = new Set(leaf.flatMap(r => [...r.seedings]));
+      const tPk = sum(r => r.packages), tKg = sum(r => r.kg), tRev = sum(r => r.revenue);
+      const cols = [
+        { h: "גידול", w: lvl === "crop" ? 44 : 24, r: true, v: r => (r.isSub ? `סה"כ ${r.crop}` : r.crop), total: () => "סה\"כ" },
+        ...(lvl !== "crop" ? [{ h: "זן", w: 24, r: true, v: r => r.variety }] : []),
+        ...(lvl === "quality" ? [{ h: "איכות", w: 16, v: r => r.extra }] : []),
+        ...(lvl === "packaging" ? [{ h: "אריזה", w: 16, v: r => r.extra }] : []),
+        { h: "מזרעים", w: 13, v: r => r.seedingCount, total: () => allSeedings.size },
+        { h: "קטיפים", w: 13, v: r => r.harvests, total: () => sum(r => r.harvests) },
+        { h: "אריזות", w: 15, v: r => (r.packages ? qty(r.packages) : ""), total: () => qty(tPk) },
+        { h: "משקל (ק\"ג)", w: 19, v: r => qty(r.kg), total: () => qty(tKg) },
+        { h: "ק\"ג/אריזה", w: 15, v: r => (r.packages ? qty(r.kg / r.packages, 1) : "—"), total: () => (tPk ? qty(tKg / tPk, 1) : "—") },
+        { h: "הכנסה", w: 19, v: r => money(r.revenue), total: () => money(tRev) },
+        { h: "% מהקטיף", w: 13, v: r => `${qty(r.share, 1)}%`, total: () => (tKg ? "100%" : "") },
+      ];
+      return {
+        title: `דוח קטיף לפי מוצר — ${PRODUCT_LEVELS.find(l => l.value === lvl)?.label}`,
+        cols, rows: productRows, key: r => r.key, rowClass: r => (r.isSub ? "ff-sub" : ""),
+      };
+    })(),
     activities: {
       title: "דוח פעילויות",
       cols: [
@@ -495,7 +558,7 @@ export default function SeedingsReports() {
         <table class="ff-table">
           <colgroup>${rep.cols.map(c => `<col style="width:${c.w}mm">`).join("")}</colgroup>
           <thead><tr>${rep.cols.map(c => `<th>${e(c.h)}</th>`).join("")}</tr></thead>
-          <tbody>${rep.rows.map(row => `<tr>${rep.cols.map(c => `<td class="${c.r ? "r" : ""}">${e(c.v(row))}</td>`).join("")}</tr>`).join("")}
+          <tbody>${rep.rows.map(row => `<tr class="${rep.rowClass ? rep.rowClass(row) : ""}">${rep.cols.map(c => `<td class="${c.r ? "r" : ""}">${e(c.v(row))}</td>`).join("")}</tr>`).join("")}
             <tr class="ff-total">${rep.cols.map(c => `<td class="${c.r ? "r" : ""}">${e(c.total ? c.total() : "")}</td>`).join("")}</tr>
           </tbody>
         </table>`}
@@ -521,7 +584,7 @@ export default function SeedingsReports() {
           </TableHeader>
           <TableBody>
             {rep.rows.map(row => (
-              <TableRow key={rep.key(row)}>
+              <TableRow key={rep.key(row)} className={rep.rowClass && rep.rowClass(row) ? "bg-gray-50 font-semibold" : undefined}>
                 {rep.cols.map(c => (
                   <TableCell key={c.h} className={`tabular-nums ${c.r ? "font-medium" : ""} ${c.tone ? toneClass(c.tone(row)) : ""}`}>
                     {c.h === "איכות" && c.v(row) ? <Badge variant="outline">{c.v(row)}</Badge> : c.v(row)}
@@ -651,6 +714,7 @@ export default function SeedingsReports() {
         <TabsList className="w-full sm:w-auto overflow-x-auto justify-start">
           <TabsTrigger value="summary">סיכום</TabsTrigger>
           <TabsTrigger value="activities">פעילויות ({filtered.activities.length})</TabsTrigger>
+          <TabsTrigger value="products">קטיף לפי מוצר</TabsTrigger>
           <TabsTrigger value="harvests">קטיפים ({filtered.harvests.length})</TabsTrigger>
           <TabsTrigger value="sprayings">הדברות ({filtered.sprayings.length})</TabsTrigger>
         </TabsList>
@@ -671,6 +735,25 @@ export default function SeedingsReports() {
               {renderTable("summary")}
               {groupBy === "variety" && <p className="text-xs text-gray-500 mt-2">בקיבוץ לפי זן מוצגים נתוני קטיף בלבד — העלויות נרשמות ברמת המזרע ולא ברמת הזן.</p>}
               {groupBy === "plot" && <p className="text-xs text-gray-500 mt-2">אירועים של מזרע שמשתרע על כמה חלקות ולא סומנה בהם חלקה מוצגים בשורה "לא שויך לחלקה".</p>}
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="products">
+          <Card>
+            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CardTitle className="text-base">קטיף לפי</CardTitle>
+                <Select value={productLevel} onValueChange={setProductLevel}>
+                  <SelectTrigger className="w-44 h-8"><SelectValue /></SelectTrigger>
+                  <SelectContent>{PRODUCT_LEVELS.map(l => <SelectItem key={l.value} value={l.value}>{l.label}</SelectItem>)}</SelectContent>
+                </Select>
+              </div>
+              {actions("products")}
+            </CardHeader>
+            <CardContent>
+              {renderTable("products")}
+              <p className="text-xs text-gray-500 mt-2">כל הקטיפים מכל המזרעים שבסינון מסוכמים לפי מוצר. הסינון למעלה (תאריכים, גידול, חלקות, מזרעים, זנים) חל גם כאן.</p>
             </CardContent>
           </Card>
         </TabsContent>
