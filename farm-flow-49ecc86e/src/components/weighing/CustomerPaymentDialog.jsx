@@ -7,7 +7,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
 import { DateInput } from "@/components/ui/date-input";
 import EntitySelect from "@/components/common/EntitySelect";
-import { Loader2, Check } from "lucide-react";
+import { Loader2, Check, X } from "lucide-react";
 import { WeighingCertificate } from "@/entities/all";
 import { apiFetch, BASE_URL } from "@/api/localClient";
 import { useToast } from "@/components/ui/use-toast";
@@ -83,7 +83,9 @@ export default function CustomerPaymentDialog({ open, onOpenChange, farmId, cust
         if (cancelled) return;
         const openCerts = (Array.isArray(rows) ? rows : [])
           // בעריכת שיוך: היתרה הזמינה לא כוללת את מה שהתשלום הזה כבר שייך לתעודה
-          .map(c => ({ ...c, _balance: paymentSummary(editId ? { ...c, payments: (c.payments || []).filter(p => p?.customer_payment_id !== editId) } : c).balance }))
+          .map(c => ({ ...c,
+            _balance: paymentSummary(editId ? { ...c, payments: (c.payments || []).filter(p => p?.customer_payment_id !== editId) } : c).balance,
+            _closedNow: paymentSummary(c).balance <= 0.009 }))
           .filter(c => (Number(c.total_amount) || 0) > 0 && c._balance > 0.009)
           .sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
         setCerts(openCerts);
@@ -103,7 +105,10 @@ export default function CustomerPaymentDialog({ open, onOpenChange, farmId, cust
 
   const allocNum = (id) => round2(alloc[id]);
   const allocated = useMemo(() => round2(Object.keys(alloc).reduce((s, id) => s + allocNum(id), 0)), [alloc]);
-  const totalOpen = useMemo(() => round2(certs.reduce((s, c) => s + c._balance, 0)), [certs]);
+  // בעריכת שיוך: תעודות שהתשלום הזה כבר סוגר במלואן מוצגות בשורה מקוצרת; הרשימה מציגה רק תעודות פתוחות
+  const closedHere = editId ? certs.filter(c => c._closedNow && alloc[c.id] != null && allocNum(c.id) >= c._balance - 0.009) : [];
+  const openList = closedHere.length ? certs.filter(c => !closedHere.includes(c)) : certs;
+  const totalOpen = useMemo(() => round2(openList.reduce((s, c) => s + c._balance, 0)), [openList]);
   const payAmount = amountTouched ? round2(amount) : allocated;
   const unallocated = round2(payAmount - allocated);
   const overCert = certs.filter(c => alloc[c.id] != null && allocNum(c.id) > c._balance + 0.009);
@@ -124,7 +129,14 @@ export default function CustomerPaymentDialog({ open, onOpenChange, farmId, cust
       return next;
     });
   };
+  const keptClosed = () => Object.fromEntries(closedHere.map(c => [c.id, alloc[c.id]]));
   const selectAll = () => {
+    if (editId) {
+      const kept = keptClosed();
+      const used = round2(Object.values(kept).reduce((s, v) => s + round2(v), 0));
+      setAlloc({ ...kept, ...autoAllocate(round2(amount) - used, openList) });
+      return;
+    }
     if (amountTouched) setAlloc(autoAllocate(amount, certs));
     else setAlloc(Object.fromEntries(certs.map(c => [c.id, String(c._balance)])));
   };
@@ -223,26 +235,43 @@ export default function CustomerPaymentDialog({ open, onOpenChange, farmId, cust
           </div>
           </>)}
 
+          {closedHere.length > 0 && (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 px-3 py-2">
+              <div className="text-xs font-medium text-emerald-800 mb-1">נסגרות בתשלום זה · {closedHere.length}</div>
+              <div className="flex flex-wrap gap-1.5">
+                {closedHere.map(c => (
+                  <span key={c.id} className="inline-flex items-center gap-1 rounded-full bg-white border border-emerald-200 pr-2.5 pl-1 py-0.5 text-xs">
+                    #{certNo(c)} · {money(allocNum(c.id))}
+                    <button type="button" onClick={() => toggle(c)} aria-label={`הסר תעודה ${certNo(c)} מהשיוך`}
+                      className="w-5 h-5 rounded-full flex items-center justify-center text-gray-400 hover:text-red-600 hover:bg-red-50">
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
           {customerId && (
             <div className="rounded-lg border">
               <div className="flex items-center justify-between gap-2 px-3 py-2 bg-gray-50 border-b">
                 <div className="text-sm font-medium">
-                  תעודות פתוחות {certs.length ? <span className="text-gray-500 font-normal">· {certs.length} · יתרה כוללת {money(totalOpen)}</span> : null}
+                  תעודות פתוחות {openList.length ? <span className="text-gray-500 font-normal">· {openList.length} · יתרה כוללת {money(totalOpen)}</span> : null}
                 </div>
-                {certs.length > 0 && (
+                {openList.length > 0 && (
                   <div className="flex gap-1">
                     <Button type="button" variant="ghost" size="sm" className="h-8" onClick={selectAll}>סמן הכל</Button>
-                    <Button type="button" variant="ghost" size="sm" className="h-8" onClick={() => setAlloc({})}>נקה</Button>
+                    <Button type="button" variant="ghost" size="sm" className="h-8" onClick={() => setAlloc(editId ? keptClosed() : {})}>נקה</Button>
                   </div>
                 )}
               </div>
               {loading ? (
                 <div className="flex justify-center py-6"><Loader2 className="w-5 h-5 animate-spin text-gray-400" /></div>
-              ) : certs.length === 0 ? (
+              ) : openList.length === 0 ? (
                 <p className="text-sm text-gray-500 text-center py-6">אין ללקוח תעודות עם יתרה לתשלום</p>
               ) : (
                 <ul className="divide-y max-h-[40vh] overflow-y-auto">
-                  {certs.map(c => {
+                  {openList.map(c => {
                     const on = alloc[c.id] != null;
                     const a = allocNum(c.id);
                     const isPartial = on && a > 0 && a < c._balance - 0.009;
