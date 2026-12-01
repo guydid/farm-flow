@@ -9,6 +9,8 @@
 
 const { derivePayments } = require('./stateGuards');
 
+// שיוך ליתרת הפתיחה של הלקוח (customer.opening_balance) — "תעודה" מדומה בלי שורות תשלום
+const OPENING = '__opening__';
 const METHODS = ['cash', 'bank_transfer', 'check', 'credit', 'bit', 'other'];
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const isIsoDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
@@ -24,6 +26,16 @@ function makeCustomerPaymentsCore({ db, uuidv4, NOW }) {
   const certNo = (c) => c.reference_number || c.certificate_number || String(c.id).slice(-5);
   const tx = (fn) => { db.exec('BEGIN'); try { const out = fn(); db.exec('COMMIT'); return out; } catch (e) { try { db.exec('ROLLBACK'); } catch { /* ignore */ } throw e; } };
 
+  // כמה נשאר לסגור מיתרת הפתיחה של הלקוח (בלי לספור את התשלום excludeId)
+  function openingRemaining(farmId, customer, excludeId) {
+    const opening = round2(customer?.opening_balance);
+    if (!(opening > 0)) return 0;
+    const rows = db.prepare(`SELECT * FROM entities WHERE entity_type = 'customer_payments' AND farm_id = ? AND data LIKE ?`).all(farmId, `%${customer.id}%`).map(parse);
+    const paid = rows.filter(p => p.customer_id === customer.id && p.id !== excludeId)
+      .reduce((t, p) => t + (p.allocations || []).filter(a => a.certificate_id === OPENING).reduce((x, a) => x + round2(a.amount), 0), 0);
+    return Math.max(0, round2(opening - paid));
+  }
+
   // שיוכים מבוקשים → [{cert, amount}] אחרי בדיקה. excludeId: תשלום ששורותיו לא נספרות ביתרה (עריכת שיוך)
   function validateAllocations(farmId, customerId, rawList, excludeId) {
     const raw = Array.isArray(rawList) ? rawList : [];
@@ -35,6 +47,13 @@ function makeCustomerPaymentsCore({ db, uuidv4, NOW }) {
       if (!certId || !(amt > 0)) continue;
       if (seen.has(certId)) fail('תעודה מופיעה פעמיים בשיוך');
       seen.add(certId);
+      if (certId === OPENING) {
+        const customer = getRow('customers', customerId, farmId);
+        const left = openingRemaining(farmId, customer, excludeId);
+        if (amt > left + 0.009) fail(`הסכום ליתרת הפתיחה (${amt}) גבוה מהיתרה שנשארה (${left})`);
+        out.push({ cert: { id: OPENING, opening: true, date: customer.opening_balance_date || null }, amount: amt });
+        continue;
+      }
       const cert = getRow('weighing_certificates', certId, farmId);
       if (!cert) fail(`תעודה לא נמצאה: ${certId}`);
       if (cert.customer_id !== customerId) fail(`תעודה ${certNo(cert)} שייכת ללקוח אחר`);
@@ -71,12 +90,13 @@ function makeCustomerPaymentsCore({ db, uuidv4, NOW }) {
       const record = {
         customer_id: customerId, customer_name: customer.name || '',
         date, amount, method, reference, notes,
-        allocations: allocations.map(a => ({ certificate_id: a.cert.id, certificate_number: certNo(a.cert), date: a.cert.date || null, amount: a.amount })),
+        allocations: allocations.map(a => ({ certificate_id: a.cert.id, certificate_number: a.cert.opening ? 'יתרת פתיחה' : certNo(a.cert), date: a.cert.date || null, amount: a.amount })),
         allocated_amount: allocated, unallocated_amount: round2(amount - allocated),
         created_by: by || '',
       };
       db.prepare('INSERT INTO entities (id, entity_type, farm_id, data, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(id, 'customer_payments', farmId, JSON.stringify(record), now, now);
       for (const a of allocations) {
+        if (a.cert.opening) continue;
         const next = derivePayments({
           ...a.cert,
           payments: [...(Array.isArray(a.cert.payments) ? a.cert.payments : []), {
@@ -102,7 +122,8 @@ function makeCustomerPaymentsCore({ db, uuidv4, NOW }) {
       const now = NOW();
       const byCert = new Map(allocations.map(a => [a.cert.id, a.amount]));
       const certIds = linkedCertIds(farmId, payment);
-      for (const a of allocations) certIds.add(a.cert.id);
+      for (const a of allocations) if (!a.cert.opening) certIds.add(a.cert.id);
+      certIds.delete(OPENING);
       for (const certId of certIds) {
         const cert = getRow('weighing_certificates', certId, farmId);
         if (!cert) continue;
@@ -120,7 +141,7 @@ function makeCustomerPaymentsCore({ db, uuidv4, NOW }) {
       }
       const record = {
         ...payment,
-        allocations: allocations.map(a => ({ certificate_id: a.cert.id, certificate_number: certNo(a.cert), date: a.cert.date || null, amount: a.amount })),
+        allocations: allocations.map(a => ({ certificate_id: a.cert.id, certificate_number: a.cert.opening ? 'יתרת פתיחה' : certNo(a.cert), date: a.cert.date || null, amount: a.amount })),
         allocated_amount: allocated, unallocated_amount: round2(amount - allocated),
         updated_by: by || '',
       };
@@ -134,6 +155,7 @@ function makeCustomerPaymentsCore({ db, uuidv4, NOW }) {
     if (!payment) fail('תשלום לא נמצא', 404);
     return tx(() => {
       const certIds = linkedCertIds(farmId, payment);
+      certIds.delete(OPENING);
       let touched = 0;
       for (const certId of certIds) {
         const cert = getRow('weighing_certificates', certId, farmId);
@@ -176,4 +198,4 @@ function registerCustomerPaymentRoutes(app, deps) {
   return core;
 }
 
-module.exports = { makeCustomerPaymentsCore, registerCustomerPaymentRoutes };
+module.exports = { OPENING, makeCustomerPaymentsCore, registerCustomerPaymentRoutes };

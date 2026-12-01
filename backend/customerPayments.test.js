@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
-const { makeCustomerPaymentsCore } = require('./customerPayments');
+const { makeCustomerPaymentsCore, OPENING } = require('./customerPayments');
 const { makeStateGuards } = require('./stateGuards');
 
 let Database;
@@ -111,4 +111,25 @@ test('שיוך מחדש של תשלום קיים: זכות משויכת לתעו
   // ביטול אחרי שיוך מחדש מנקה הכל
   core.deletePayment(FARM, 't', p.id);
   assert.equal(cert('c2').balance_due, 400);
+});
+
+test('יתרת פתיחה: תשלום נסגר מול יתרת הפתיחה של הלקוח, עד גובה מה שנשאר', () => {
+  const { core, cert, db } = setup();
+  db.prepare("UPDATE entities SET data = ? WHERE entity_type = 'customers' AND id = 'cus-1'").run(JSON.stringify({ name: 'לקוח א', opening_balance: 700, opening_balance_date: '2026-01-01' }));
+  const p1 = core.createPayment(FARM, 't', { customer_id: 'cus-1', amount: 1000, allocations: [{ certificate_id: OPENING, amount: 500 }, { certificate_id: 'c1', amount: 500 }] });
+  assert.equal(p1.allocations.find(a => a.certificate_id === OPENING).certificate_number, 'יתרת פתיחה');
+  assert.equal(cert('c1').balance_due, 500);
+  // נשארו 200 ביתרת הפתיחה
+  assert.throws(() => core.createPayment(FARM, 't', { customer_id: 'cus-1', amount: 300, allocations: [{ certificate_id: OPENING, amount: 300 }] }), /יתרת הפתיחה/);
+  const p2 = core.createPayment(FARM, 't', { customer_id: 'cus-1', amount: 200, allocations: [{ certificate_id: OPENING, amount: 200 }] });
+  // עריכת p1: היתרה הזמינה לא סופרת את p1 עצמו (500), אבל כן את p2 (200) → מקסימום 500
+  assert.throws(() => core.setAllocations(FARM, 't', p1.id, [{ certificate_id: OPENING, amount: 600 }]), /יתרת הפתיחה/);
+  const r = core.setAllocations(FARM, 't', p1.id, [{ certificate_id: OPENING, amount: 500 }]);
+  assert.equal(r.unallocated_amount, 500);
+  assert.equal((cert('c1').payments || []).length, 0);
+  // ביטול לא נוגע בתעודות ולא נופל
+  core.deletePayment(FARM, 't', p2.id);
+  core.deletePayment(FARM, 't', p1.id);
+  // לקוח בלי יתרת פתיחה
+  assert.throws(() => core.createPayment(FARM, 't', { customer_id: 'cus-2', amount: 10, allocations: [{ certificate_id: OPENING, amount: 10 }] }), /יתרת הפתיחה/);
 });

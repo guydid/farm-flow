@@ -8,7 +8,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogD
 import { DateInput } from "@/components/ui/date-input";
 import EntitySelect from "@/components/common/EntitySelect";
 import { Loader2, Check, X } from "lucide-react";
-import { WeighingCertificate } from "@/entities/all";
+import { WeighingCertificate, Customer, CustomerPayment } from "@/entities/all";
 import { apiFetch, BASE_URL } from "@/api/localClient";
 import { useToast } from "@/components/ui/use-toast";
 import { paymentSummary } from "./payments";
@@ -26,6 +26,9 @@ export const METHOD_HE = Object.fromEntries(PAYMENT_METHODS);
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 export const money = (n) => `₪${(Number(n) || 0).toLocaleString("he-IL", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const fmtDate = (d) => { try { return format(new Date(d), "dd/MM/yyyy"); } catch { return d || ""; } };
+// שיוך ליתרת הפתיחה של הלקוח (customer.opening_balance) — מוצג כ"תעודה" ראשונה ברשימה
+export const OPENING = "__opening__";
+const certLabel = (c) => (c._opening ? "יתרת פתיחה" : `#${certNo(c)}`);
 const certNo = (c) => c.reference_number || c.certificate_number || String(c.id || "").slice(-5);
 const sortKey = (c) => `${c.date || ""} ${c.time || ""}`;
 
@@ -78,9 +81,24 @@ export default function CustomerPaymentDialog({ open, onOpenChange, farmId, cust
     if (!open || !customerId || !farmId) { setCerts([]); return; }
     let cancelled = false;
     setLoading(true);
-    WeighingCertificate.filter({ farm_id: farmId, customer_id: customerId })
-      .then(rows => {
+    Promise.all([
+      WeighingCertificate.filter({ farm_id: farmId, customer_id: customerId }),
+      Customer.get(customerId).catch(() => null),
+      CustomerPayment.filter({ farm_id: farmId, customer_id: customerId }).catch(() => []),
+    ])
+      .then(([rows, customer, pays]) => {
         if (cancelled) return;
+        // יתרת פתיחה: כמה כבר שולם עליה (בכל התשלומים, ובלי התשלום הנערך)
+        const opening = round2(customer?.opening_balance);
+        let openingRow = null;
+        if (opening > 0) {
+          const paidOf = (list) => round2(list.reduce((t, p) => t + (p.allocations || []).filter(a => a.certificate_id === OPENING).reduce((x, a) => x + round2(a.amount), 0), 0));
+          const all = Array.isArray(pays) ? pays : [];
+          const paidAll = paidOf(all), paidOthers = paidOf(all.filter(p => p.id !== editId));
+          openingRow = { id: OPENING, _opening: true, date: customer.opening_balance_date || "", time: "", total_amount: opening,
+            payments: paidAll ? [{ amount: paidAll }] : [], _balance: Math.max(0, round2(opening - paidOthers)), _closedNow: opening - paidAll <= 0.009 };
+          if (!(openingRow._balance > 0.009)) openingRow = null;
+        }
         const openCerts = (Array.isArray(rows) ? rows : [])
           // בעריכת שיוך: היתרה הזמינה לא כוללת את מה שהתשלום הזה כבר שייך לתעודה
           .map(c => ({ ...c,
@@ -90,6 +108,7 @@ export default function CustomerPaymentDialog({ open, onOpenChange, farmId, cust
           .filter(c => (Number(c.total_amount) || 0) > 0 && c._balance > 0.009
             && (c.status !== "completed" || (editId && (c.payments || []).some(p => p?.customer_payment_id === editId))))
           .sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
+        if (openingRow) openCerts.unshift(openingRow);
         setCerts(openCerts);
         if (editId) {
           const ok = new Set(openCerts.map(c => c.id));
@@ -243,8 +262,8 @@ export default function CustomerPaymentDialog({ open, onOpenChange, farmId, cust
               <div className="flex flex-wrap gap-1.5">
                 {closedHere.map(c => (
                   <span key={c.id} className="inline-flex items-center gap-1 rounded-full bg-white border border-emerald-200 pr-2.5 pl-1 py-0.5 text-xs">
-                    #{certNo(c)} · {money(allocNum(c.id))}
-                    <button type="button" onClick={() => toggle(c)} aria-label={`הסר תעודה ${certNo(c)} מהשיוך`}
+                    {certLabel(c)} · {money(allocNum(c.id))}
+                    <button type="button" onClick={() => toggle(c)} aria-label={`הסר ${certLabel(c)} מהשיוך`}
                       className="w-5 h-5 rounded-full flex items-center justify-center text-gray-400 hover:text-red-600 hover:bg-red-50">
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -280,13 +299,13 @@ export default function CustomerPaymentDialog({ open, onOpenChange, farmId, cust
                     const bad = on && a > c._balance + 0.009;
                     return (
                       <li key={c.id} className={`flex items-center gap-3 px-3 py-2 ${on ? "bg-emerald-50/50" : ""}`}>
-                        <button type="button" onClick={() => toggle(c)} aria-pressed={on} aria-label={`תעודה ${certNo(c)}`}
+                        <button type="button" onClick={() => toggle(c)} aria-pressed={on} aria-label={certLabel(c)}
                           className={`w-6 h-6 rounded-md border-2 flex items-center justify-center shrink-0 ${on ? "bg-emerald-600 border-emerald-600" : "border-gray-300 bg-white"}`}>
                           {on && <Check className="w-4 h-4 text-white" />}
                         </button>
                         <div className="flex-1 min-w-0 cursor-pointer" onClick={() => toggle(c)}>
                           <div className="text-sm font-medium">
-                            #{certNo(c)} <span className="text-gray-500 font-normal">· {fmtDate(c.date)}</span>
+                            {certLabel(c)} {c.date ? <span className="text-gray-500 font-normal">· {fmtDate(c.date)}</span> : null}
                           </div>
                           <div className="text-xs text-gray-500">
                             סה"כ {money(c.total_amount)}{Number(c.paid_amount) > 0 || paymentSummary(c).paid > 0 ? ` · שולם ${money(paymentSummary(c).paid)}` : ""} · יתרה <span className="font-semibold text-gray-700">{money(c._balance)}</span>
@@ -296,7 +315,7 @@ export default function CustomerPaymentDialog({ open, onOpenChange, farmId, cust
                           <div className="w-28 shrink-0">
                             <Input type="number" inputMode="decimal" step="0.01" min="0" value={alloc[c.id]}
                               onChange={e => setAlloc(prev => ({ ...prev, [c.id]: e.target.value }))}
-                              className={`h-9 text-left tabular-nums ${bad ? "border-red-400" : ""}`} aria-label={`סכום לתעודה ${certNo(c)}`} />
+                              className={`h-9 text-left tabular-nums ${bad ? "border-red-400" : ""}`} aria-label={`סכום ל${certLabel(c)}`} />
                             <div className={`text-[11px] mt-0.5 ${bad ? "text-red-600" : isPartial ? "text-amber-700" : "text-emerald-700"}`}>
                               {bad ? "מעל היתרה" : isPartial ? `חלקי · נשאר ${money(c._balance - a)}` : "נסגרת"}
                             </div>

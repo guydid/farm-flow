@@ -21,8 +21,12 @@ const certNo = (c) => c?.reference_number || c?.certificate_number || String(c?.
 const STATUS_HE = { draft: "טיוטה", completed: "הושלם", shipped: "נשלח" };
 const balanceText = (b) => b < -0.009 ? `${fmtMoney(-b)} זכות` : fmtMoney(b);
 
-function buildLedger(certs, payments, from, to) {
+function buildLedger(certs, payments, from, to, customer) {
   const moves = [];
+  // יתרת פתיחה של הלקוח (לפני המערכת): חיובית = חובה, שלילית = זכות
+  const ob = round2(customer?.opening_balance);
+  if (ob) moves.push({ key: "opening", date: customer.opening_balance_date || "", order: -1, time: "", type: "opening",
+    ref: "יתרת פתיחה", details: "יתרה קודמת של הלקוח", debit: ob > 0 ? ob : 0, credit: ob < 0 ? -ob : 0 });
   for (const c of certs) {
     const total = round2(c.total_amount);
     if (total > 0) moves.push({ key: `c-${c.id}`, date: c.date || "", order: 0, time: c.time || "", type: "cert",
@@ -35,10 +39,10 @@ function buildLedger(certs, payments, from, to) {
     }
   }
   for (const p of payments) {
-    const allocs = (p.allocations || []).map(a => `#${a.certificate_number}`).join(", ");
+    const allocs = (p.allocations || []).map(a => (a.certificate_id === "__opening__" ? "יתרת פתיחה" : `#${a.certificate_number}`)).join(", ");
     moves.push({ key: `p-${p.id}`, date: p.date || "", order: 1, time: p.created_at || "", type: "payment",
       ref: `תשלום${p.reference ? ` ${p.reference}` : ""}`,
-      details: [METHOD_HE[p.method] || p.method, allocs ? `תעודות ${allocs}` : "לא שויך", p.notes].filter(Boolean).join(" · "),
+      details: [METHOD_HE[p.method] || p.method, allocs ? `על ${allocs}` : "לא שויך", p.notes].filter(Boolean).join(" · "),
       debit: 0, credit: round2(p.amount) });
   }
   moves.sort((a, b) => a.date.localeCompare(b.date) || a.order - b.order || String(a.time).localeCompare(String(b.time)));
@@ -92,7 +96,7 @@ function LedgerLayout({ customer, farmName, from, to, ledger }) {
           ) : ledger.rows.map(r => (
             <tr key={r.key}>
               <td>{fmtDate(r.date)}</td>
-              <td className={r.type === "payment" ? "b" : ""}>{r.ref}</td>
+              <td className={r.type !== "cert" ? "b" : ""}>{r.ref}</td>
               <td className="r">{r.details}</td>
               <td>{r.debit ? `₪${fmtMoney(r.debit)}` : ""}</td>
               <td className={r.credit ? "b" : ""}>{r.credit ? `₪${fmtMoney(r.credit)}` : ""}</td>
@@ -139,7 +143,7 @@ export default function CustomerLedgerReport({ open, onOpenChange, farmId, farmN
   }, [open, customerId, farmId]);
 
   const customer = (customers || []).find(c => c.id === customerId);
-  const ledger = useMemo(() => data ? buildLedger(data.certs, data.payments, from, to) : null, [data, from, to]);
+  const ledger = useMemo(() => data ? buildLedger(data.certs, data.payments, from, to, customer) : null, [data, from, to, customer]);
   const title = `דוח תנועות לקוח - ${customer?.name || ""}`;
 
   const print = () => ref.current && printA4({ title, bodyHtml: ref.current.innerHTML });

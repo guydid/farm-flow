@@ -81,7 +81,7 @@ export default function CustomerPaymentsHistory({ open, onOpenChange, farmId, on
                     </div>
                     <div className="text-xs text-gray-600 mt-1">
                       {(p.allocations || []).length
-                        ? (p.allocations || []).map(a => `#${a.certificate_number} ${money(a.amount)}`).join(" · ")
+                        ? (p.allocations || []).map(a => `${a.certificate_id === "__opening__" ? "יתרת פתיחה" : `#${a.certificate_number}`} ${money(a.amount)}`).join(" · ")
                         : <span className="text-blue-700">לא שויך לתעודות</span>}
                       {Number(p.unallocated_amount) > 0.009 && <span className="text-blue-700"> · זכות {money(p.unallocated_amount)}</span>}
                     </div>

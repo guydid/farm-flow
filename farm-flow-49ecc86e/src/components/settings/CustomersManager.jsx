@@ -7,6 +7,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { DateInput } from "@/components/ui/date-input";
 import { Plus, Edit, Trash2, Loader2 } from "lucide-react";
 import { useToast } from "@/components/ui/use-toast";
 import MavenIdBadge from "@/components/common/MavenIdBadge";
@@ -24,7 +25,9 @@ export default function CustomersManager({ currentFarm }) {
     contact_person: "",
     phone: "",
     email: "",
-    address: ""
+    address: "",
+    opening_balance: "",
+    opening_balance_date: ""
   };
   const [formData, setFormData] = useState(initialFormData);
 
@@ -66,7 +69,9 @@ export default function CustomersManager({ currentFarm }) {
       contact_person: item.contact_person || "",
       phone: item.phone || "",
       email: item.email || "",
-      address: item.address || ""
+      address: item.address || "",
+      opening_balance: item.opening_balance ? String(item.opening_balance) : "",
+      opening_balance_date: item.opening_balance_date || ""
     });
     setIsDialogOpen(true);
   };
@@ -97,7 +102,8 @@ export default function CustomersManager({ currentFarm }) {
     }
 
     try {
-      const dataToSave = { ...formData, farm_id: currentFarm.id };
+      const ob = Math.round((parseFloat(formData.opening_balance) || 0) * 100) / 100;
+      const dataToSave = { ...formData, opening_balance: ob, opening_balance_date: ob ? (formData.opening_balance_date || new Date().toISOString().slice(0, 10)) : "", farm_id: currentFarm.id };
 
       console.log('CustomersManager - Saving:', dataToSave);
 
@@ -253,6 +259,25 @@ export default function CustomersManager({ currentFarm }) {
                   value={formData.address}
                   onChange={(e) => setFormData({ ...formData, address: e.target.value })}
                 />
+              </div>
+
+              <div className="rounded-lg border bg-gray-50 p-3 space-y-2">
+                <div className="text-sm font-medium">יתרת פתיחה</div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <Label htmlFor="opening_balance">סכום (₪)</Label>
+                    <Input id="opening_balance" type="number" inputMode="decimal" step="0.01" dir="ltr"
+                      value={formData.opening_balance}
+                      onChange={(e) => setFormData({ ...formData, opening_balance: e.target.value })}
+                      placeholder="0" />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="opening_balance_date">נכון לתאריך</Label>
+                    <DateInput id="opening_balance_date" value={formData.opening_balance_date}
+                      onChange={(e) => setFormData({ ...formData, opening_balance_date: e.target.value })} />
+                  </div>
+                </div>
+                <p className="text-xs text-gray-500">חוב קודם של הלקוח (לפני המערכת). סכום שלילי = זכות ללקוח. אפשר לסגור את החוב ב"תשלום לקוח", והוא מופיע בדוח תנועות לקוח.</p>
               </div>
             </div>
 
