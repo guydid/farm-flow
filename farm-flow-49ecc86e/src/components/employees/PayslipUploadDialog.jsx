@@ -88,7 +88,7 @@ export default function PayslipUploadDialog({ open, onOpenChange, farmId, onDone
             {result.unmatched.length > 0 && (
               <div className="border border-amber-200 bg-amber-50 rounded-lg p-3">
                 <p className="font-semibold text-amber-800 mb-1">{result.unmatched.length} תלושים לא שויכו לעובד</p>
-                <p className="text-xs text-amber-800 mb-2">בדרך כלל חסר או שגוי מספר הדרכון בכרטיס העובד. עדכן אותו והעלה שוב — מה שכבר נשמר לא יישמר פעמיים.</p>
+                <p className="text-xs text-amber-800 mb-2">השיוך לפי מספר דרכון, ואם אין — לפי שם העובד (לפחות שתי מילים מהשם, בעברית או באנגלית). בדוק שהדרכון או השם בכרטיס העובד זהים לתלוש, ועדכן והעלה שוב — מה שכבר נשמר לא יישמר פעמיים.</p>
                 <ul className="text-xs space-y-0.5 max-h-40 overflow-y-auto" dir="ltr">
                   {result.unmatched.map((u, i) => <li key={i}>{fmtMonth(u.period)} · {u.name || "?"}{u.passport ? ` · ${u.passport}` : ""}</li>)}
                 </ul>

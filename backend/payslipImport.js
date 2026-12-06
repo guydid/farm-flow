@@ -27,7 +27,6 @@ const passportIn = (passport, flat, raw) => {
   const d = passportDigits(p);
   return !!d && hasDigitRun(raw, d);
 };
-const normName = (s) => String(s || '').toUpperCase().replace(/[^A-Z\s]/g, ' ').split(/\s+/).filter(t => t.length >= 2);
 
 function decodeShifted(s) {
   let out = '';
@@ -124,18 +123,49 @@ const subjectEmployer = (subject) => {
   return m ? m[1].trim() : null;
 };
 
+// מילות שם: לטינית (באותיות גדולות) ועברית. עברית ב-PDF יוצאת לעיתים הפוכה (RTL) — מוסיפים גם את ההיפוך.
+// אותיות סופיות מנורמלות (ם→מ…) כדי שמילה הפוכה ("ןהכ") תתאים ל"כהן".
+const FINALS = { 'ך': 'כ', 'ם': 'מ', 'ן': 'נ', 'ף': 'פ', 'ץ': 'צ' };
+const normHe = (w) => w.replace(/[ךםןףץ]/g, c => FINALS[c]);
+const nameWords = (s) => String(s || '').toUpperCase().replace(/[^A-Zא-ת\s]/g, ' ').split(/\s+/)
+  .filter(t => t.length >= 2).map(normHe);
+const pageWords = (items) => {
+  const out = new Set();
+  for (const w of items.flatMap(nameWords)) {
+    out.add(w);
+    if (/[א-ת]/.test(w)) out.add(normHe([...w].reverse().join('')));
+  }
+  return out;
+};
+const employeeNameVariants = (e) => [
+  e.full_name, `${e.first_name || ''} ${e.last_name || ''}`, e.name_en, e.english_name,
+].map(nameWords).filter(n => n.length);
+
 function matchEmployee(page, employees) {
   const flat = normPassport(page.items.join(''));
   const raw = page.items.join(' ');
   const byPassport = employees.filter(e => passportIn(e.passport_number, flat, raw));
   if (byPassport.length === 1) return { employee: byPassport[0], by: 'passport' };
-  // שם: כל מילות השם (2 לפחות) מופיעות כפריטים בעמוד
-  const tokens = new Set(page.items.flatMap(normName));
-  const byName = employees.filter(e => {
-    const n = normName(e.full_name || `${e.first_name || ''} ${e.last_name || ''}`);
-    return n.length >= 2 && n.every(t => tokens.has(t));
+
+  // שם: לכל עובד — כמה ממילות השם שלו מופיעות בעמוד (בכל סדר, עברית או לטינית)
+  const words = pageWords(page.items);
+  const scored = employees.map(e => {
+    let best = { hit: 0, of: 0 };
+    for (const n of employeeNameVariants(e)) {
+      const uniq = [...new Set(n)];
+      const hit = uniq.filter(t => words.has(t)).length;
+      if (hit > best.hit || (hit === best.hit && uniq.length < best.of)) best = { hit, of: uniq.length };
+    }
+    return { e, ...best, full: best.of >= 2 && best.hit === best.of };
   });
-  if (byName.length === 1) return { employee: byName[0], by: 'name' };
+  // 1. השם המלא (2 מילים לפחות) מופיע — ועובד אחד בלבד כזה
+  const full = scored.filter(s => s.full);
+  if (full.length === 1) return { employee: full[0].e, by: 'name' };
+  // 2. התאמה חלקית: לפחות 2 מילים משם העובד, והוא היחיד עם הציון הגבוה ביותר
+  const partial = scored.filter(s => s.hit >= 2).sort((a, b) => b.hit - a.hit);
+  if (!full.length && partial.length && (partial.length === 1 || partial[0].hit > partial[1].hit)) {
+    return { employee: partial[0].e, by: 'name_partial' };
+  }
   return null;
 }
 
