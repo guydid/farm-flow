@@ -2215,7 +2215,8 @@ app.post('/api/invoices/:id/send', authMiddleware, aiLimiter, async (req, res) =
 // readonly = inbound sync (קריאת חשבוניות מהמייל); send = שליחה יוצאת למנהלת החשבונות.
 // שינוי ה-scope מחייב משתמשים שכבר חיברו Gmail "לחבר מחדש" פעם אחת כדי לקבל הרשאת שליחה.
 const GMAIL_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send';
-const INVOICE_SUBJECT_REGEX = /חשבונית|חשבון|invoice|fakturah?|receipt|קבלה|זיכוי/i;
+// "שבוני" — שגיאת הקלדה נפוצה בלי ה-ח ("שבוניות 10+11/26" של ספק אמיתי נבלע בשקט, 12/2026)
+const INVOICE_SUBJECT_REGEX = /חשבונית|חשבון|שבוני|invoice|fakturah?|receipt|קבלה|זיכוי/i;
 const ALLOWED_SYNC_INTERVALS = [5, 10, 15, 30, 60, 120, 240, 360, 720, 1440]; // minutes
 const DEFAULT_SYNC_INTERVAL_MIN = 15;
 
@@ -3023,6 +3024,15 @@ async function runGmailSync(farmId, conn, opts = {}) {
     ...invoiceMetas.map(d => d.source_meta?.sent_pdf_sha256), // ה-PDF שהאפליקציה שלחה למנהלת החשבונות
   ].filter(Boolean));
   const ignoreRules = getGmailIgnoreRules(farmId);
+  // שולחים מוכרים — מי שכבר שלח חשבונית שיובאה, או כתובת שרשומה על ספק. מייל מהם עם קובץ
+  // מצורף נכנס גם כשהנושא לא מכיל "חשבונית" (ספקים כותבים נושא חופשי / עם שגיאות הקלדה).
+  // החשבון המחובר עצמו לא נחשב — העברות עצמיות ומיילים יוצאים עדיין צריכים נושא מתאים.
+  const ownEmail = String(conn.email || '').toLowerCase().trim();
+  const knownSenders = new Set([
+    ...invoiceMetas.map(d => d.source_meta?.from),
+    ...db.prepare("SELECT data FROM entities WHERE entity_type='suppliers' AND farm_id=?").all(farmId)
+      .flatMap(r => { try { const s = JSON.parse(r.data || '{}'); return Array.isArray(s.email_addresses) ? s.email_addresses : []; } catch { return []; } }),
+  ].filter(Boolean).map(e => String(e).toLowerCase().trim()).filter(e => e && e !== ownEmail));
 
   do {
     const listPath = `/gmail/v1/users/me/messages?q=${encodeURIComponent(q)}&maxResults=25${pageToken ? `&pageToken=${pageToken}` : ''}`;
@@ -3043,8 +3053,14 @@ async function runGmailSync(farmId, conn, opts = {}) {
       const attachments = collectInvoiceAttachments(full.payload);
 
       // Apply subject filter (or accept when a configured label is matching the messages)
-      const subjectOk = conn.label ? true : subjectRegex.test(subject);
-      if (!subjectOk || attachments.length === 0) { skipped++; reportProgress('scanning'); continue; }
+      const subjectOk = conn.label ? true
+        : subjectRegex.test(subject)
+          || knownSenders.has(String(from.email || '').toLowerCase().trim())
+          || attachments.some(a => subjectRegex.test(a.filename || ''));
+      if (!subjectOk || attachments.length === 0) {
+        if (attachments.length > 0) console.log(`[gmail-sync] subject not matched, unknown sender ${from.email} (${subject.slice(0, 60)}) — skipped`);
+        skipped++; reportProgress('scanning'); continue;
+      }
 
       // המייל שהאפליקציה עצמה שלחה למנהלת החשבונות (נושא "חשבונית • ספק • מס׳ …" מחשבון המשתמש)
       // מופיע ב-has:attachment דרך תיקיית "נשלח". לא חשבונית חדשה — מדלגים בלי חילוץ.
