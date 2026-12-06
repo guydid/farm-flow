@@ -20,12 +20,23 @@ const normPassport = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, 
 // בתלושים (ובחלק מהמסמכים) הדרכון מופיע בלי האותיות — רק הספרות. מתאימים גם לפי הספרות, כמספר שלם (לא חלק ממספר ארוך יותר)
 const passportDigits = (s) => { const d = normPassport(s).replace(/\D/g, ''); return d.length >= 6 ? d : null; };
 const hasDigitRun = (text, digits) => new RegExp(`(?<!\\d)${digits}(?!\\d)`).test(String(text || ''));
+// בתלוש מספר הדרכון מופיע לעיתים בלי שני התווים הראשונים (קידומת המדינה, "AB1234567" → "1234567"),
+// ולפעמים עם אפסים מובילים. בודקים גם את המספר בלי שני התווים הראשונים — כמילה שלמה בעמוד.
+const passportCore = (p) => (p.length - 2 >= 6 ? p.slice(2) : null);
+const stripZeros = (s) => s.replace(/^0+/, '');
+const tokenIs = (raw, core) => {
+  const c = stripZeros(core);
+  if (c.length < 6) return false;
+  return String(raw || '').toUpperCase().split(/[^A-Z0-9]+/).some(t => stripZeros(t) === c);
+};
 const passportIn = (passport, flat, raw) => {
   const p = normPassport(passport);
   if (p.length < 6) return false;
   if (flat.includes(p)) return true;
   const d = passportDigits(p);
-  return !!d && hasDigitRun(raw, d);
+  if (d && hasDigitRun(raw, d)) return true;
+  const core = passportCore(p);
+  return !!core && tokenIs(raw, core);
 };
 
 function decodeShifted(s) {
