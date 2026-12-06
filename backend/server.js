@@ -1906,9 +1906,20 @@ function findInvoiceByFileHash(farmId, sha256) {
 
 function saveInvoiceFromExtraction(farmId, supplierId, extracted, fileInfo, source, sourceMeta = {}) {
   const id = uuidv4();
+  // הספק כבר זוהה (ח.פ./שם/כתובת מייל) → שם הספק כפי שהוא רשום, לא השם שה-AI קרא מהמסמך.
+  // Groq משבש לעיתים שמות בעברית ("אביר-גלון סא.יא" במקום "אברך-אלון ג'י.אס") והחשבונית
+  // נראית כאילו לא זוהתה, למרות שהיא מקושרת לספק הנכון.
+  let supplierName = extracted.supplier_name || null;
+  if (supplierId) {
+    try {
+      const row = db.prepare("SELECT data FROM entities WHERE entity_type='suppliers' AND id=?").get(supplierId);
+      const name = row ? JSON.parse(row.data || '{}').name : null;
+      if (name) supplierName = name;
+    } catch {}
+  }
   const data = {
     supplier_id: supplierId,
-    supplier_name: extracted.supplier_name || null,
+    supplier_name: supplierName,
     invoice_number: extracted.invoice_number || null,
     invoice_type: extracted.invoice_type || null,
     date: extracted.date || null,
