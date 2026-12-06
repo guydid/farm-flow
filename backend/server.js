@@ -3053,10 +3053,12 @@ async function runGmailSync(farmId, conn, opts = {}) {
       const attachments = collectInvoiceAttachments(full.payload);
 
       // Apply subject filter (or accept when a configured label is matching the messages)
-      const subjectOk = conn.label ? true
-        : subjectRegex.test(subject)
-          || knownSenders.has(String(from.email || '').toLowerCase().trim())
-          || attachments.some(a => subjectRegex.test(a.filename || ''));
+      const subjectMatched = !!conn.label || subjectRegex.test(subject)
+        || attachments.some(a => subjectRegex.test(a.filename || ''));
+      // שולח מוכר בלי נושא מתאים: נכנס רק אם החילוץ מזהה מסמך חשבונאי עם מספר (ראו למטה) —
+      // אחרת ספקים מוכרים מכניסים דוחות חובות פתוחים, כרטסות ובקשות תשלום כ"חשבוניות".
+      const viaKnownSender = !subjectMatched && knownSenders.has(String(from.email || '').toLowerCase().trim());
+      const subjectOk = subjectMatched || viaKnownSender;
       if (!subjectOk || attachments.length === 0) {
         if (attachments.length > 0) console.log(`[gmail-sync] subject not matched, unknown sender ${from.email} (${subject.slice(0, 60)}) — skipped`);
         skipped++; reportProgress('scanning'); continue;
@@ -3105,6 +3107,15 @@ async function runGmailSync(farmId, conn, opts = {}) {
             }
           } catch (exErr) {
             console.log(`[gmail-sync] extraction failed for ${att.filename} (${String(exErr?.message || exErr).slice(0, 80)}) — saving as pending for manual entry`);
+          }
+
+          if (viaKnownSender && !(extracted?.invoice_number
+              && ['tax_invoice', 'deal_invoice', 'receipt', 'credit'].includes(extracted?.invoice_type))) {
+            console.log(`[gmail-sync] known sender, subject not matched and ${att.filename} not recognized as an invoice (${method}) — skipped`);
+            try { fs.unlinkSync(localPath); } catch {}
+            skipped++;
+            reportProgress('scanning');
+            continue;
           }
 
           // תעודת משלוח — לא חשבונית. לא נשמרת, ולא מנסים לתייק כמסמך עובד.
