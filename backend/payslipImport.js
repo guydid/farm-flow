@@ -220,7 +220,7 @@ function makePayslipImporter(deps) {
       const pageSha = sha256(page.text); // תוכן העמוד — יציב גם כשה-PDF נשלח מחדש
       const existing = payslipsOf(farmId).filter(d => d.employee_id === m.employee.id && d.period === period);
       if (existing.some(d => d.source_meta?.page_sha256 === pageSha)) { state.duplicates++; continue; }
-      const prev = existing.find(d => d.source === 'gmail_payslip');
+      const prev = existing.find(d => d.source === 'gmail_payslip' || d.source === 'upload_payslip');
       const source_meta = { message_id: meta.message_id, subject: meta.subject, date: meta.date, attachment_name: meta.attachment_name, page: page.index + 1, page_sha256: pageSha, matched_by: m.by };
       const title = `תלוש שכר ${period.slice(5, 7)}/${period.slice(0, 4)}`;
       const amounts = pageAmounts(page);
@@ -230,7 +230,7 @@ function makePayslipImporter(deps) {
         if (prev.sign?.status === 'signed') { state.kept_signed++; continue; }
         const fname = saveFile(out, farmId, `${title}.pdf`);
         const { id, ...rest } = prev;
-        const next = { ...rest, ...periodFields, ...amounts, file_url: `${state.urlBase}/uploads/${fname}`, file_name: `${title}.pdf`, employer: meta.employer || rest.employer || null, source_meta, sign: { status: 'none' } };
+        const next = { ...rest, ...periodFields, ...amounts, file_url: `${state.urlBase}/uploads/${fname}`, file_name: `${title}.pdf`, employer: meta.employer || rest.employer || null, source: meta.source || 'gmail_payslip', source_meta, sign: { status: 'none' } };
         db.prepare('UPDATE entities SET data=?, updated_at=? WHERE id=? AND entity_type=?').run(JSON.stringify(next), NOW(), id, TYPE);
         state.replaced++;
       } else {
@@ -240,7 +240,7 @@ function makePayslipImporter(deps) {
           employee_id: m.employee.id, employee_name: m.employee.full_name || [m.employee.first_name, m.employee.last_name].filter(Boolean).join(' ') || null,
           category: 'payslip', ...periodFields, ...amounts, title,
           file_url: `${state.urlBase}/uploads/${fname}`, file_name: `${title}.pdf`,
-          employer: meta.employer || null, uploaded_by: 'ייבוא מהמייל', source: 'gmail_payslip', source_meta, sign: { status: 'none' },
+          employer: meta.employer || null, uploaded_by: meta.uploaded_by || 'ייבוא מהמייל', source: meta.source || 'gmail_payslip', source_meta, sign: { status: 'none' },
         }), now, now);
         state.created++;
       }
@@ -426,6 +426,52 @@ function registerPayslipImportRoutes(app, deps) {
       })
       .finally(() => { state.finished_at = new Date().toISOString(); });
     res.json(view(state));
+  });
+
+  // POST /api/employee-documents/import-payslips (multipart, files[]) — העלאה ידנית של PDF תלושים.
+  // אותו מנוע כמו הייבוא מהמייל: פיצול לעמודים, זיהוי עובד (דרכון / שם) וחודש, תלוש לכל עובד.
+  // החודש: מהעמוד, ואם אין — משם הקובץ ("תלושים 11.26.pdf"). רץ בתוך הבקשה (קובץ חודשי = שניות).
+  const multer = require('multer');
+  const uploadPdfs = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 25 * 1024 * 1024, files: 12 },
+    fileFilter: (req, file, cb) => cb(null, /pdf/i.test(file.mimetype) || /\.pdf$/i.test(file.originalname || '')),
+  }).array('files', 12);
+
+  app.post('/api/employee-documents/import-payslips', authMiddleware, (req, res) => {
+    uploadPdfs(req, res, async (upErr) => {
+      if (upErr) return res.status(400).json({ error: upErr.code === 'LIMIT_FILE_SIZE' ? 'קובץ גדול מדי (עד 25MB)' : String(upErr.message || upErr) });
+      const ctx = ctxOf(req, res); if (!ctx) return;
+      const files = req.files || [];
+      if (!files.length) return res.status(400).json({ error: 'לא נבחר קובץ PDF' });
+      const host = (req.headers['x-forwarded-host'] || req.headers.host || 'localhost').split(':')[0];
+      const state = {
+        year: null, urlBase: `${req.headers['x-forwarded-proto'] || 'http'}://${host}`,
+        pages: 0, created: 0, replaced: 0, duplicates: 0, kept_signed: 0, other_year: 0,
+        employees: new Set(), months: new Set(), unmatched: [], errors: [], no_payslip_files: [],
+      };
+      const uploader = ctx.user.full_name || ctx.user.name || 'העלאה ידנית';
+      const now = new Date().toISOString();
+      for (const f of files) {
+        // multer מפענח שמות קבצים כ-latin1 — עברית בשם הקובץ מגיעה משובשת
+        const name = Buffer.from(f.originalname || 'payslips.pdf', 'latin1').toString('utf8');
+        try {
+          const pages = await readPdfPagesSafe(f.buffer);
+          const ok = pages && await importer.importPdf(ctx.farmId, f.buffer,
+            { pages, subject: name.replace(/\.pdf$/i, ''), attachment_name: name, date: now, source: 'upload_payslip', uploaded_by: uploader }, state);
+          if (!ok) state.no_payslip_files.push(name);
+        } catch (e) {
+          state.errors.push(`${name}: ${String(e.message || e).slice(0, 120)}`);
+        }
+      }
+      console.log(`[payslip-upload] farm=${ctx.farmId} files=${files.length} pages=${state.pages} created=${state.created} replaced=${state.replaced} unmatched=${state.unmatched.length}`);
+      res.json({
+        files: files.length, pages: state.pages, created: state.created, replaced: state.replaced,
+        duplicates: state.duplicates, kept_signed: state.kept_signed, no_period: state.other_year,
+        employees: state.employees.size, months: [...state.months].sort(), unmatched: state.unmatched.slice(0, 200),
+        no_payslip_files: state.no_payslip_files, errors: state.errors.slice(0, 20),
+      });
+    });
   });
 }
 
