@@ -1222,11 +1222,25 @@ async function groqVisionExtract(filePath, documentType) {
   };
 
   console.log(`[Groq Vision] model=${GROQ_VISION_MODEL} file=${path.basename(filePath)} images=${imageParts.length} type=${documentType}`);
-  let result = await call(true);
+  // מכסת הדקה של Groq (free tier: ~1000 output tokens/min ≈ חשבונית אחת לדקה) נגמרת בסנכרון
+  // של כמה חשבוניות. ממתינים כפי ש-Groq מבקש ומנסים שוב, במקום לשמור את החשבונית ריקה.
+  const callWithRateLimit = async (jsonMode) => {
+    let r = await call(jsonMode);
+    for (let attempt = 1; r.status === 429 && attempt <= 4; attempt++) {
+      const m = /try again in\s+(?:(\d+)m)?\s*([\d.]+)s/i.exec(String(r.body || ''));
+      const waitSec = m ? (Number(m[1] || 0) * 60 + Number(m[2])) : 30;
+      if (waitSec > 90) break; // מכסה יומית/ארוכה — אין טעם להמתין
+      console.warn(`[Groq Vision] 429, waiting ${Math.ceil(waitSec)}s (attempt ${attempt})`);
+      await new Promise(res => setTimeout(res, Math.ceil(waitSec * 1000) + 1000));
+      r = await call(jsonMode);
+    }
+    return r;
+  };
+  let result = await callWithRateLimit(true);
   // JSON mode נדחה (או JSON לא תקין שנחסם ע"י Groq) → שוב בלי, ומפענחים בעצמנו
   if (result.status === 400) {
     console.warn('[Groq Vision] 400 in JSON mode, retrying without:', String(result.body || '').slice(0, 200));
-    result = await call(false);
+    result = await callWithRateLimit(false);
   }
   if (result.status !== 200) {
     console.error('[Groq Vision] API error:', result.status, String(result.body || '').slice(0, 300));
