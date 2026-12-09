@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
-import { ShoppingCart, Plus, Search, Loader2, FileText, ClipboardList, Truck, AlertTriangle, Receipt, ArrowDownLeft, ArrowUpRight, Camera, ChevronLeft, PackageOpen } from "lucide-react";
+import { ShoppingCart, Plus, Search, Loader2, FileText, ClipboardList, Truck, AlertTriangle, Receipt, ArrowDownLeft, ArrowUpRight, Camera, ChevronLeft, PackageOpen, Eye } from "lucide-react";
 import PageHeader from "@/components/common/PageHeader";
 import Invoices from "./Invoices";
 import OrderForm from "../components/procurement/OrderForm";
@@ -178,6 +178,19 @@ export default function Procurement() {
     if (!noteForm.note) setNoteDetail(n.id);
   };
   const newOrder = () => setOrderForm({ open: true, order: null });
+  // לחיצה על שורה פותחת עריכה (טוען את הרשומה המלאה, כמו מכרטיס הפרטים); בלי הרשאת כתיבה — כרטיס הפרטים
+  const qsFarm = () => `?farm_id=${encodeURIComponent(farmId)}`;
+  const editOrder = async (id) => {
+    if (!canWrite) { setOrderDetail(id); return; }
+    try { setOrderForm({ open: true, order: await apiFetch(`/procurement/orders/${id}${qsFarm()}`) }); }
+    catch { setOrderDetail(id); }
+  };
+  const editNote = async (id) => {
+    if (!canWrite) { setNoteDetail(id); return; }
+    try { setNoteForm({ open: true, note: await apiFetch(`/procurement/delivery-notes/${id}${qsFarm()}`), order: null }); }
+    catch { setNoteDetail(id); }
+  };
+  const sideBtn = "flex w-11 shrink-0 items-center justify-center rounded-xl border bg-card text-muted-foreground hover:bg-accent hover:text-foreground transition-colors focus-visible:ring-2 focus-visible:ring-ring";
   const newNote = () => setNoteForm({ open: true, note: null, order: null });
 
   if (loading) return <div className="flex justify-center items-center h-64"><Loader2 className="w-8 h-8 animate-spin text-primary" aria-label="טוען" /></div>;
@@ -278,8 +291,8 @@ export default function Procurement() {
                 const d = o.expected_delivery_date ? daysUntil(o.expected_delivery_date) : null;
                 const overdue = open?.overdue;
                 return (
-                  <li key={o.id}>
-                    <button type="button" onClick={() => setOrderDetail(o.id)} className="w-full text-start rounded-xl border bg-card p-3 hover:bg-accent/60 active:bg-accent transition-colors focus-visible:ring-2 focus-visible:ring-ring">
+                  <li key={o.id} className="flex items-stretch gap-1">
+                    <button type="button" onClick={() => editOrder(o.id)} title={canWrite ? "עריכת ההזמנה" : undefined} className="flex-1 min-w-0 text-start rounded-xl border bg-card p-3 hover:bg-accent/60 active:bg-accent transition-colors focus-visible:ring-2 focus-visible:ring-ring">
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                         <span className="font-semibold tabular-nums">{o.order_number}</span>
                         <span className="text-sm truncate max-w-[14rem]">{o.counterparty_name}</span>
@@ -304,6 +317,11 @@ export default function Procurement() {
                         </div>
                       )}
                     </button>
+                    {canWrite && (
+                      <button type="button" onClick={() => setOrderDetail(o.id)} aria-label={`פרטי הזמנה ${o.order_number}`} title="פרטים, קליטה וסטטוס" className={sideBtn}>
+                        <Eye className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                    )}
                   </li>
                 );
               })}
@@ -319,7 +337,7 @@ export default function Procurement() {
               )}
               {visibleNotes.map((n) => (
                 <li key={n.id} className="flex items-stretch gap-1">
-                  <button type="button" onClick={() => setNoteDetail(n.id)} className="flex-1 min-w-0 text-start rounded-xl border bg-card p-3 hover:bg-accent/60 active:bg-accent transition-colors focus-visible:ring-2 focus-visible:ring-ring">
+                  <button type="button" onClick={() => editNote(n.id)} title={canWrite ? "עריכת התעודה" : undefined} className="flex-1 min-w-0 text-start rounded-xl border bg-card p-3 hover:bg-accent/60 active:bg-accent transition-colors focus-visible:ring-2 focus-visible:ring-ring">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <FileText className="w-4 h-4 text-muted-foreground shrink-0" aria-hidden="true" />
                       <span className="font-semibold tabular-nums">{n.note_number}</span>
@@ -337,6 +355,11 @@ export default function Procurement() {
                       {(n.maven_documents || []).some((d) => !d.test) && <span className="text-success">הופק ב-Maven</span>}
                     </div>
                   </button>
+                  {canWrite && (
+                    <button type="button" onClick={() => setNoteDetail(n.id)} aria-label={`פרטי תעודת משלוח ${n.note_number}`} title="פרטים, חשבונית וסטטוס" className={sideBtn}>
+                      <Eye className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                  )}
                   {/* הצילום כיעד הקשה נפרד (לא בתוך הכפתור), ברוחב אצבע */}
                   {n.file_url && (
                     <a href={fileHref(n.file_url)} target="_blank" rel="noreferrer" aria-label={`צילום תעודת משלוח ${n.note_number}`} title="צילום התעודה"

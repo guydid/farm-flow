@@ -1096,8 +1096,8 @@ export default function WeighingDetail({ mode = 'sale' }) {
                       {safeItems.map(item => {
                         const safeItem = safeObject(item);
                         return (
-                          <TableRow key={safeItem.id}>
-                            <TableCell>
+                          <TableRow key={safeItem.id} className="cursor-pointer hover:bg-gray-50" onClick={() => handleEditItem(safeItem)}>
+                            <TableCell onClick={(e) => e.stopPropagation()}>
                               <DropdownMenu>
                                 <DropdownMenuTrigger asChild>
                                   <Button variant="ghost" size="sm" className="h-8 w-8 p-0">
