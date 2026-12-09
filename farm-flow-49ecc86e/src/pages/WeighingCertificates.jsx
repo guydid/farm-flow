@@ -1404,8 +1404,9 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                       </TableHeader>
                       <TableBody>
                         {certs.map((cert) => (
-                          <TableRow key={cert.id} className="hover:bg-gray-50">
-                            <TableCell className="w-6 px-2 text-right">
+                          <TableRow key={cert.id} className="hover:bg-gray-50 cursor-pointer"
+                            onClick={() => navigate(createPageUrl(M.detail) + `?id=${cert.id}`)}>
+                            <TableCell className="w-6 px-2 text-right" onClick={(e) => e.stopPropagation()}>
                               <input
                                 type="checkbox"
                                 checked={selectedCertificates.has(cert.id)}
@@ -1448,7 +1449,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                                 )}
                               </div>
                             </TableCell>
-                            <TableCell>
+                            <TableCell onClick={(e) => e.stopPropagation()}>
                               <DropdownMenu>
                                 <DropdownMenuTrigger asChild>
                                   <Button variant="ghost" size="sm">

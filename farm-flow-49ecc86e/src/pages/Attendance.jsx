@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Select, SelectContent, SelectItem, SelectValue, SelectTrigger } from '@/components/ui/select';
 import {
-  Clock, UserCheck, UserX, CalendarDays, Timer, RefreshCw, AlertTriangle, Users, Bell, BellOff, Link2, HardHat
+  Clock, UserCheck, UserX, CalendarDays, RefreshCw, AlertTriangle, Users, Bell, BellOff, Link2, HardHat
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -46,7 +46,7 @@ export default function Attendance() {
   useEffect(() => {
     const params = new URLSearchParams(location.search);
     const wanted = params.get('tab');
-    if (wanted && ['daily', 'active', 'monthly', 'temp'].includes(wanted)) setTab(wanted);
+    if (wanted && ['daily', 'active', 'temp'].includes(wanted)) setTab(wanted);
     if (params.get('create') === 'true') setAutoCreateTemp(true);
     if (wanted || params.get('create')) navigate(location.pathname, { replace: true });
   }, [location.search, location.pathname, navigate]);
@@ -114,7 +114,7 @@ export default function Attendance() {
     [workers, presentIds]
   );
 
-  // ── Monthly hours ──
+  // ── Month picker (temp workers tab) ──
   // חודשים של עובדים זמניים נכנסים לבורר גם אם אין בהם החתמות שעון כלל
   const [tempMonths, setTempMonths] = useState([]);
   const handleAutoCreateHandled = useCallback(() => setAutoCreateTemp(false), []);
@@ -129,22 +129,6 @@ export default function Attendance() {
     set.add(today.slice(0, 7));
     return [...set].sort().reverse();
   }, [records, tempMonths, today]);
-
-  const monthRows = useMemo(() => {
-    const byWorker = {};
-    for (const r of records) {
-      if ((r.date || '').slice(0, 7) !== month) continue;
-      const wid = String(r.time_clock_id);
-      if (!byWorker[wid]) byWorker[wid] = { time_clock_id: wid, name: r.name || '', hours: 0, days: 0, incomplete: 0 };
-      byWorker[wid].hours += Number(r.hours) || 0;
-      byWorker[wid].days += 1;
-      if (r.complete === false) byWorker[wid].incomplete += 1;
-      if (r.name) byWorker[wid].name = r.name;
-    }
-    return Object.values(byWorker).sort((a, b) => b.hours - a.hours);
-  }, [records, month]);
-
-  const monthTotalHours = useMemo(() => monthRows.reduce((s, r) => s + r.hours, 0), [monthRows]);
 
   // ── Employee linking ──
   const empName = useCallback((id) => {
@@ -270,10 +254,9 @@ export default function Attendance() {
         )}
 
         <Tabs value={tab} onValueChange={setTab} dir="rtl">
-          <TabsList className="grid grid-cols-4 w-full max-w-2xl mb-4">
+          <TabsList className="grid grid-cols-3 w-full max-w-xl mb-4">
             <TabsTrigger value="daily" className="flex items-center gap-1.5"><CalendarDays className="w-4 h-4" />סטטוס יומי</TabsTrigger>
             <TabsTrigger value="active" className="flex items-center gap-1.5"><Users className="w-4 h-4" />עובדים פעילים</TabsTrigger>
-            <TabsTrigger value="monthly" className="flex items-center gap-1.5"><Timer className="w-4 h-4" />שעות חודשיות</TabsTrigger>
             <TabsTrigger value="temp" className="flex items-center gap-1.5"><HardHat className="w-4 h-4" />עובדים זמניים</TabsTrigger>
           </TabsList>
 
@@ -389,42 +372,6 @@ export default function Attendance() {
                 })}
               </CardContent>
             </Card>
-          </TabsContent>
-
-          {/* ── שעות חודשיות ── */}
-          <TabsContent value="monthly">
-            <div className="flex items-center gap-3 mb-4">
-              <Select value={month} onValueChange={setMonth}>
-                <SelectTrigger className="w-44 h-9"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {months.map(m => <SelectItem key={m} value={m}>{monthLabel(m)}</SelectItem>)}
-                </SelectContent>
-              </Select>
-              <span className="text-sm text-gray-500">סה"כ {fmtHours(monthTotalHours)} שעות · {monthRows.length} עובדים</span>
-            </div>
-
-            <Card>
-              <CardContent className="p-0 divide-y">
-                <div className="flex items-center gap-2 p-3 text-xs font-semibold text-gray-500 bg-gray-50">
-                  <span className="flex-1">עובד</span>
-                  <span className="w-20 text-center">שעות</span>
-                  <span className="w-16 text-center">ימים</span>
-                  <span className="w-20 text-center">חוסרים</span>
-                </div>
-                {monthRows.length === 0 && <p className="text-sm text-gray-400 p-4">אין נתונים לחודש זה.</p>}
-                {monthRows.map(r => (
-                  <div key={r.time_clock_id} className="flex items-center gap-2 p-3">
-                    <span className="flex-1 text-sm font-medium text-gray-800">{r.name || `#${r.time_clock_id}`}</span>
-                    <span className="w-20 text-center text-sm font-semibold tabular-nums text-indigo-700">{fmtHours(r.hours)}</span>
-                    <span className="w-16 text-center text-sm tabular-nums text-gray-600">{r.days}</span>
-                    <span className="w-20 text-center text-sm tabular-nums">
-                      {r.incomplete > 0 ? <Badge className="bg-amber-100 text-amber-700">{r.incomplete}</Badge> : <span className="text-gray-300">—</span>}
-                    </span>
-                  </div>
-                ))}
-              </CardContent>
-            </Card>
-            <p className="text-[11px] text-gray-400 mt-2">● ימים עם החתמה חסרה (כניסה ללא יציאה) מסומנים בעמודת "חוסרים" ואינם נספרים בשעות.</p>
           </TabsContent>
 
           {/* ── עובדים זמניים (הזנה ידנית) ── */}
