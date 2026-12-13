@@ -3,7 +3,7 @@ import { format } from "date-fns";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Loader2, Trash2, Link2 } from "lucide-react";
+import { Loader2, Trash2, Pencil } from "lucide-react";
 import { CustomerPayment } from "@/entities/all";
 import { apiFetch, BASE_URL } from "@/api/localClient";
 import { useToast } from "@/components/ui/use-toast";
@@ -18,14 +18,14 @@ export async function cancelCustomerPayment(payment, farmId) {
   return true;
 }
 
-/** היסטוריית תשלומי לקוחות — עם השיוך לתעודות, שינוי השיוך וביטול תשלום. */
+/** היסטוריית תשלומי לקוחות — עם השיוך לתעודות, עריכת תשלום וביטול. */
 export default function CustomerPaymentsHistory({ open, onOpenChange, farmId, onChanged }) {
   const { toast } = useToast();
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(false);
   const [q, setQ] = useState("");
   const [busyId, setBusyId] = useState(null);
-  const [allocating, setAllocating] = useState(null); // תשלום שהשיוך שלו נערך
+  const [allocating, setAllocating] = useState(null); // התשלום הנערך
 
   const load = () => {
     if (!farmId) return;
@@ -73,7 +73,7 @@ export default function CustomerPaymentsHistory({ open, onOpenChange, farmId, on
             {shown.map(p => (
               <li key={p.id} className="px-3 py-2.5">
                 <div className="flex items-start gap-3">
-                  <div className="flex-1 min-w-0">
+                  <div className="flex-1 min-w-0 cursor-pointer" onClick={() => setAllocating(p)}>
                     <div className="flex flex-wrap items-baseline gap-x-2">
                       <span className="font-semibold">{p.customer_name || "—"}</span>
                       <span className="font-bold tabular-nums">{money(p.amount)}</span>
@@ -88,8 +88,8 @@ export default function CustomerPaymentsHistory({ open, onOpenChange, farmId, on
                     {p.notes && <div className="text-xs text-gray-500 mt-0.5">{p.notes}</div>}
                   </div>
                   <Button variant="outline" size="sm" className="h-9 shrink-0" disabled={!!busyId} onClick={() => setAllocating(p)}
-                    title="שייך את התשלום לתעודות או שנה את השיוך">
-                    <Link2 className="w-4 h-4 sm:ml-1" /><span className="hidden sm:inline">שייך תעודות</span>
+                    aria-label="ערוך תשלום" title="עריכת פרטי התשלום והשיוך לתעודות">
+                    <Pencil className="w-4 h-4 sm:ml-1" /><span className="hidden sm:inline">עריכה</span>
                   </Button>
                   <Button variant="ghost" size="icon" aria-label="בטל תשלום" className="h-9 w-9 text-gray-400 hover:text-red-600 shrink-0"
                     disabled={!!busyId} onClick={() => handleCancel(p)}>

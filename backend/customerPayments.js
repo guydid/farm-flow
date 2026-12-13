@@ -110,11 +110,20 @@ function makeCustomerPaymentsCore({ db, uuidv4, NOW }) {
     });
   }
 
-  // החלפת השיוך של תשלום קיים לתעודות (הוספה / שינוי סכום / הסרה). סכום התשלום עצמו לא משתנה.
-  function setAllocations(farmId, by, id, rawAllocations) {
-    const payment = getRow('customer_payments', id, farmId);
-    if (!payment) fail('תשלום לא נמצא', 404);
+  // עריכת תשלום קיים: סכום, תאריך, אמצעי, אסמכתא, הערה והשיוך לתעודות. הלקוח לא משתנה.
+  // שדה שלא נשלח נשאר כמו שהיה.
+  function updatePayment(farmId, by, id, body = {}) {
+    const existing = getRow('customer_payments', id, farmId);
+    if (!existing) fail('תשלום לא נמצא', 404);
+    const payment = { ...existing };
+    if (body.amount !== undefined) payment.amount = round2(body.amount);
+    if (isIsoDate(body.date)) payment.date = body.date;
+    if (METHODS.includes(body.method)) payment.method = body.method;
+    if (body.reference !== undefined) payment.reference = String(body.reference || '').trim().slice(0, 100);
+    if (body.notes !== undefined) payment.notes = String(body.notes || '').trim().slice(0, 500);
     const amount = round2(payment.amount);
+    if (!(amount > 0)) fail('סכום התשלום חייב להיות גדול מאפס');
+    const rawAllocations = body.allocations !== undefined ? body.allocations : existing.allocations;
     const allocations = validateAllocations(farmId, payment.customer_id, rawAllocations, id);
     const allocated = round2(allocations.reduce((s, a) => s + a.amount, 0));
     if (allocated > amount + 0.009) fail(`סכום השיוך (${allocated}) גבוה מסכום התשלום (${amount})`);
@@ -150,6 +159,9 @@ function makeCustomerPaymentsCore({ db, uuidv4, NOW }) {
     });
   }
 
+  // החלפת השיוך בלבד (הוספה / שינוי סכום / הסרה)
+  const setAllocations = (farmId, by, id, allocations) => updatePayment(farmId, by, id, { allocations: allocations || [] });
+
   function deletePayment(farmId, by, id) {
     const payment = getRow('customer_payments', id, farmId);
     if (!payment) fail('תשלום לא נמצא', 404);
@@ -171,7 +183,7 @@ function makeCustomerPaymentsCore({ db, uuidv4, NOW }) {
     });
   }
 
-  return { createPayment, setAllocations, deletePayment };
+  return { createPayment, updatePayment, setAllocations, deletePayment };
 }
 
 function registerCustomerPaymentRoutes(app, deps) {
@@ -194,6 +206,7 @@ function registerCustomerPaymentRoutes(app, deps) {
   };
   app.post('/api/customer-payments', authMiddleware, wrap((ctx, req) => core.createPayment(ctx.farmId, ctx.by, req.body || {})));
   app.put('/api/customer-payments/:id/allocations', authMiddleware, wrap((ctx, req) => core.setAllocations(ctx.farmId, ctx.by, req.params.id, req.body?.allocations)));
+  app.put('/api/customer-payments/:id', authMiddleware, wrap((ctx, req) => core.updatePayment(ctx.farmId, ctx.by, req.params.id, req.body || {})));
   app.delete('/api/customer-payments/:id', authMiddleware, wrap((ctx, req) => core.deletePayment(ctx.farmId, ctx.by, req.params.id)));
   return core;
 }

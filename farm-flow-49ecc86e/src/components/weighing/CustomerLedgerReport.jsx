@@ -181,7 +181,7 @@ export default function CustomerLedgerReport({ open, onOpenChange, farmId, farmN
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div className="col-span-2">
             <Label>לקוח</Label>
-            <EntitySelect className="mt-1" options={customers} value={customerId} onValueChange={setCustomerId} placeholder="בחר לקוח..." />
+            <EntitySelect searchable className="mt-1" options={customers} value={customerId} onValueChange={setCustomerId} placeholder="בחר לקוח..." />
           </div>
           <div>
             <Label htmlFor="ledger-from">מתאריך</Label>

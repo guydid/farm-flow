@@ -133,3 +133,17 @@ test('יתרת פתיחה: תשלום נסגר מול יתרת הפתיחה של
   // לקוח בלי יתרת פתיחה
   assert.throws(() => core.createPayment(FARM, 't', { customer_id: 'cus-2', amount: 10, allocations: [{ certificate_id: OPENING, amount: 10 }] }), /יתרת הפתיחה/);
 });
+
+test('עריכת תשלום: השדות מתעדכנים גם בתעודות, ושינוי סכום נבדק מול השיוך', () => {
+  const { core, cert } = setup();
+  const p = core.createPayment(FARM, 't', { customer_id: 'cus-1', amount: 1000, date: '2026-05-01', method: 'cash', allocations: [{ certificate_id: 'c1', amount: 1000 }] });
+  const r = core.updatePayment(FARM, 't', p.id, { amount: 1500, date: '2026-05-03', method: 'bank_transfer', reference: '77', notes: 'תוקן' });
+  assert.deepEqual([r.amount, r.date, r.method, r.reference, r.allocated_amount, r.unallocated_amount], [1500, '2026-05-03', 'bank_transfer', '77', 1000, 500]);
+  const row = cert('c1').payments.find(x => x.customer_payment_id === p.id);
+  assert.deepEqual([row.amount, row.date, row.method, row.reference, row.notes], [1000, '2026-05-03', 'bank_transfer', '77', 'תוקן']);
+  assert.equal(cert('c1').payments.length, 1);
+  assert.throws(() => core.updatePayment(FARM, 't', p.id, { amount: 900 }), /גבוה מסכום התשלום/);
+  assert.throws(() => core.updatePayment(FARM, 't', p.id, { amount: 0 }), /גדול מאפס/);
+  core.updatePayment(FARM, 't', p.id, { amount: 900, allocations: [{ certificate_id: 'c1', amount: 900 }] });
+  assert.equal(cert('c1').balance_due, 100);
+});

@@ -64,6 +64,7 @@ export default function CustomerPaymentDialog({ open, onOpenChange, farmId, cust
   const [method, setMethod] = useState("bank_transfer");
   const [reference, setReference] = useState("");
   const [notes, setNotes] = useState("");
+  const [loadFailed, setLoadFailed] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -74,13 +75,16 @@ export default function CustomerPaymentDialog({ open, onOpenChange, farmId, cust
       setCustomerId(defaultCustomerId || "");
       setAmount(""); setAmountTouched(false); setAlloc({});
     }
-    setDate(format(new Date(), "yyyy-MM-dd")); setMethod("bank_transfer"); setReference(""); setNotes("");
+    setDate(editPayment?.date || format(new Date(), "yyyy-MM-dd"));
+    setMethod(editPayment?.method || "bank_transfer");
+    setReference(editPayment?.reference || ""); setNotes(editPayment?.notes || "");
   }, [open, defaultCustomerId, editId]);
 
   useEffect(() => {
     if (!open || !customerId || !farmId) { setCerts([]); return; }
     let cancelled = false;
     setLoading(true);
+    setLoadFailed(false);
     Promise.all([
       WeighingCertificate.filter({ farm_id: farmId, customer_id: customerId }),
       Customer.get(customerId).catch(() => null),
@@ -119,7 +123,8 @@ export default function CustomerPaymentDialog({ open, onOpenChange, farmId, cust
         const pre = customerId === defaultCustomerId ? openCerts.filter(c => ids.includes(c.id)) : [];
         setAlloc(Object.fromEntries(pre.map(c => [c.id, String(c._balance)])));
       })
-      .catch(() => !cancelled && setCerts([]))
+      // בעריכה: שמירה בלי רשימת התעודות הייתה מוחקת את השיוך, לכן חוסמים אותה
+      .catch(() => { if (!cancelled) { setCerts([]); setLoadFailed(true); } })
       .finally(() => !cancelled && setLoading(false));
     return () => { cancelled = true; };
   }, [open, customerId, farmId, preKey, defaultCustomerId, editId]);
@@ -134,12 +139,13 @@ export default function CustomerPaymentDialog({ open, onOpenChange, farmId, cust
   const unallocated = round2(payAmount - allocated);
   const overCert = certs.filter(c => alloc[c.id] != null && allocNum(c.id) > c._balance + 0.009);
   const overPay = allocated > payAmount + 0.009;
-  const canSave = !!customerId && payAmount > 0 && !overPay && overCert.length === 0 && !saving;
+  const canSave = !!customerId && payAmount > 0 && !overPay && overCert.length === 0 && !saving && !(editId && (loading || loadFailed));
 
   const onAmountChange = (v) => {
     setAmount(v);
     setAmountTouched(true);
-    setAlloc(autoAllocate(v, certs));
+    // בעריכה לא מחלקים מחדש — השיוך הקיים נשאר כמו שהמשתמש קבע
+    if (!editId) setAlloc(autoAllocate(v, certs));
   };
   const toggle = (c) => {
     setAlloc(prev => {
@@ -164,7 +170,7 @@ export default function CustomerPaymentDialog({ open, onOpenChange, farmId, cust
 
   const handleSave = async () => {
     if (!canSave) return;
-    if (editId) return saveAllocations();
+    if (editId) return saveEdit();
     if (unallocated > 0.009 && !window.confirm(`${money(unallocated)} מהתשלום לא שויכו לתעודות ויישמרו כזכות ללקוח. להמשיך?`)) return;
     setSaving(true);
     try {
@@ -188,16 +194,17 @@ export default function CustomerPaymentDialog({ open, onOpenChange, farmId, cust
     }
   };
 
-  const saveAllocations = async () => {
+  const saveEdit = async () => {
     setSaving(true);
     try {
       const allocations = certs.filter(c => allocNum(c.id) > 0).map(c => ({ certificate_id: c.id, amount: allocNum(c.id) }));
-      const saved = await apiFetch(`${BASE_URL}/customer-payments/${editId}/allocations?farm_id=${encodeURIComponent(farmId || "")}`, { method: "PUT", body: JSON.stringify({ farm_id: farmId, allocations }) });
-      toast({ title: "השיוך עודכן", description: `${allocations.length} תעודות · שויך ${money(allocated)}${unallocated > 0.009 ? ` · זכות ${money(unallocated)}` : ""}` });
+      const body = { farm_id: farmId, date, method, reference, notes, amount: payAmount, allocations };
+      const saved = await apiFetch(`${BASE_URL}/customer-payments/${editId}?farm_id=${encodeURIComponent(farmId || "")}`, { method: "PUT", body: JSON.stringify(body) });
+      toast({ title: "התשלום עודכן", description: `${allocations.length} תעודות · שויך ${money(allocated)}${unallocated > 0.009 ? ` · זכות ${money(unallocated)}` : ""}` });
       onSaved?.(saved);
       onOpenChange(false);
     } catch (e) {
-      toast({ title: "שגיאה בעדכון השיוך", description: e?.message, variant: "destructive" });
+      toast({ title: "שגיאה בעדכון התשלום", description: e?.message, variant: "destructive" });
     } finally {
       setSaving(false);
     }
@@ -207,24 +214,23 @@ export default function CustomerPaymentDialog({ open, onOpenChange, farmId, cust
     <Dialog open={open} onOpenChange={(o) => !saving && onOpenChange(o)}>
       <DialogContent dir="rtl" className="max-w-2xl max-h-[92vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>{editId ? "שיוך תשלום לתעודות" : "תשלום לקוח"}</DialogTitle>
+          <DialogTitle>{editId ? "עריכת תשלום לקוח" : "תשלום לקוח"}</DialogTitle>
           <DialogDescription>{editId
-            ? "סמן אילו תעודות התשלום סוגר. \"סמן הכל\" מחלק את הסכום מהתעודה הישנה לחדשה; מה שלא משויך נשאר כזכות ללקוח."
+            ? "אפשר לתקן את פרטי התשלום ואת התעודות שהוא סוגר. \"סמן הכל\" מחלק את הסכום מהתעודה הישנה לחדשה; מה שלא משויך נשאר כזכות ללקוח."
             : "הזן את התשלום וסמן אילו תעודות הוא סוגר. הקלדת סכום מחלקת אותו אוטומטית מהתעודה הישנה לחדשה."}</DialogDescription>
         </DialogHeader>
 
         <div className="space-y-3">
           {editId ? (
             <div className="rounded-lg bg-gray-50 px-3 py-2 text-sm">
-              <span className="font-semibold">{editPayment.customer_name || "—"}</span>
-              <span className="font-bold tabular-nums mx-2">{money(editPayment.amount)}</span>
-              <span className="text-xs text-gray-500">{fmtDate(editPayment.date)} · {METHOD_HE[editPayment.method] || editPayment.method}{editPayment.reference ? ` · אסמכתא ${editPayment.reference}` : ""}</span>
+              לקוח: <span className="font-semibold">{editPayment.customer_name || "—"}</span>
             </div>
-          ) : (<>
+          ) : (
           <div>
             <Label>לקוח *</Label>
             <EntitySelect className="mt-1" options={customers} value={customerId} onValueChange={(v) => { setCustomerId(v); setAlloc({}); setAmount(""); setAmountTouched(false); }} placeholder="בחר לקוח..." />
           </div>
+          )}
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div className="col-span-2 sm:col-span-1">
@@ -254,7 +260,6 @@ export default function CustomerPaymentDialog({ open, onOpenChange, farmId, cust
             <Label htmlFor="cp-notes">הערה</Label>
             <Input id="cp-notes" value={notes} onChange={e => setNotes(e.target.value)} className="mt-1" />
           </div>
-          </>)}
 
           {closedHere.length > 0 && (
             <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 px-3 py-2">
