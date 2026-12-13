@@ -277,7 +277,19 @@ export default function Employees() {
                 .status-inter_visa { color: #2563eb; font-weight: bold; }
                 .warning { color: #dc2626; font-weight: bold; }
                 .footer { margin-top: 30px; font-size: 12px; color: #666; text-align: center; border-top: 1px solid #ddd; padding-top: 10px; }
-                @media print { body { margin: 0; } }
+                @page { size: A4 landscape; margin: 10mm; }
+                * { box-sizing: border-box; }
+                th, td { overflow-wrap: break-word; }
+                thead { display: table-header-group; }
+                tr { break-inside: avoid; }
+                @media print {
+                    * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+                    body { margin: 0; }
+                    .header { margin-bottom: 12px; padding-bottom: 8px; }
+                    .summary { margin-bottom: 12px; padding: 8px; }
+                    table { font-size: 11px; }
+                    th, td { padding: 4px 5px; }
+                }
             </style>
         </head>
         <body>

@@ -76,7 +76,9 @@ if errorlevel 1 (
 
 echo [3/4] Creating the scheduled task "FarmFlow Attendance Sync" (every 30 minutes)...
 schtasks /Delete /TN "FarmFlow Attendance Sync" /F >nul 2>nul
-schtasks /Create /TN "FarmFlow Attendance Sync" /SC MINUTE /MO 30 /TR "\"%CD%\run_sync_hidden.vbs\"" /F >nul
+REM Call wscript.exe explicitly: a bare .vbs path goes through the file association,
+REM and Windows may then pop up "Select an app to open this .vbs file" on every run.
+schtasks /Create /TN "FarmFlow Attendance Sync" /SC MINUTE /MO 30 /TR "wscript.exe //B //Nologo \"%CD%\run_sync_hidden.vbs\"" /F >nul
 if errorlevel 1 (
   echo [WARN] Could not create the scheduled task. Run this installer as Administrator, or enable "auto sync" inside the UI instead.
 ) else (

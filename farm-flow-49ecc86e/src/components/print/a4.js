@@ -1,8 +1,8 @@
 // תשתית משותפת למסמכי A4 (תעודת שקילה, דוח תעודות פתוחות, סיכום תעודות).
 // - A4_DOC_CSS: מחלקות ff-* לעיצוב המסמך עצמו. מוטמע בתוך המסמך (<style>) כך שגם
 //   תצוגה מקדימה באפליקציה, גם צילום ל-PDF וגם הדפסה נראים זהה.
-// - printA4(): מדפיס HTML בשכבת הדפסה נקייה בתוך הדף (בלי תפריטי האפליקציה),
-//   עובד גם ב-iOS (שם הדפסת iframe מדפיסה את הדף כולו).
+// - printA4(): מדפיס HTML בלי תפריטי האפליקציה — במחשב מתוך iframe מבודד, בנייד
+//   בשכבת הדפסה בתוך הדף (ב-iOS הדפסת iframe מדפיסה את הדף כולו).
 // - elementToA4Pdf(): צילום אלמנט ל-PDF בעמודי A4 עם שוליים, חיתוך בין שורות
 //   (לא באמצע שורה) ומספור עמודים.
 
@@ -93,33 +93,16 @@ export const A4_DOC_CSS = `
 `;
 
 const PRINT_ROOT_ID = 'ff-print-root';
+const PAGE_CSS = '@page { size: A4 portrait; margin: 12mm; }';
 
-/**
- * מדפיס מסמך A4. bodyHtml צריך להכיל אלמנט .ff-doc (עם או בלי <style> משלו).
- * מחזיר Promise שמתממש אחרי שחלון ההדפסה נסגר (או אחרי זמן קצוב).
- */
-export async function printA4({ title, bodyHtml }) {
-  document.getElementById(PRINT_ROOT_ID)?.remove();
-  document.getElementById(`${PRINT_ROOT_ID}-style`)?.remove();
+// בנייד (ובמיוחד iOS) הדפסת iframe מדפיסה את כל הדף — שם נשארים עם שכבה בתוך הדף
+const isMobileDevice = () => /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+  || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
-  const style = document.createElement('style');
-  style.id = `${PRINT_ROOT_ID}-style`;
-  style.textContent = `${A4_DOC_CSS}
-@media screen { #${PRINT_ROOT_ID} { display: none !important; } }
-@media print {
-  @page { size: A4 portrait; margin: 12mm; }
-  html, body { background: #fff !important; margin: 0 !important; padding: 0 !important; height: auto !important; overflow: visible !important; }
-  body > *:not(#${PRINT_ROOT_ID}) { display: none !important; }
-  #${PRINT_ROOT_ID} { display: block !important; }
-  #${PRINT_ROOT_ID} .ff-doc { padding: 0 !important; width: 100% !important; max-width: 186mm; }
-}`;
-  const root = document.createElement('div');
-  root.id = PRINT_ROOT_ID;
-  root.setAttribute('dir', 'rtl');
-  root.innerHTML = bodyHtml;
-  // רוחב גמיש: דפדפנים/מדפסות עם שוליים רחבים מ-12 מ"מ (Firefox, Safari, דרייברים)
-  // משאירים פחות מ-186 מ"מ — עמודות ברוחב קבוע במ"מ היו נחתכות בצד שמאל.
-  // ממירים את רוחבי העמודות לאחוזים כך שהטבלה מתכווצת לשטח ההדפסה בפועל.
+// רוחב גמיש: דפדפנים/מדפסות עם שוליים רחבים מ-12 מ"מ (Firefox, Safari, דרייברים)
+// משאירים פחות מ-186 מ"מ — עמודות ברוחב קבוע במ"מ היו נחתכות בצד שמאל.
+// ממירים את רוחבי העמודות לאחוזים כך שהטבלה מתכווצת לשטח ההדפסה בפועל.
+function fluidColumns(root) {
   root.querySelectorAll('colgroup').forEach((cg) => {
     const cols = [...cg.querySelectorAll('col')];
     const mm = cols.map((c) => parseFloat((c.style.width || '').replace('mm', '')) || 0);
@@ -128,32 +111,101 @@ export async function printA4({ title, bodyHtml }) {
       cols.forEach((c, i) => { c.style.width = `${((mm[i] / sum) * 100).toFixed(3)}%`; });
     }
   });
-  document.head.appendChild(style);
-  document.body.appendChild(root);
+}
 
-  // ממתינים לגופן ולתמונות (QR) כדי שלא יודפס מסמך חסר
+// ממתינים לגופן ולתמונות (QR) כדי שלא יודפס מסמך חסר
+async function waitForAssets(doc, root) {
   const waitImages = [...root.querySelectorAll('img')].map((img) => (img.complete ? null
     : new Promise((r) => { img.onload = r; img.onerror = r; })));
-  const waitFonts = document.fonts
-    ? Promise.all([document.fonts.load("400 10px 'FFHeebo'"), document.fonts.load("700 10px 'FFHeebo'")]).catch(() => {})
+  const waitFonts = doc.fonts
+    ? Promise.all([doc.fonts.load("400 10px 'FFHeebo'"), doc.fonts.load("700 10px 'FFHeebo'")]).catch(() => {})
     : null;
   await Promise.race([Promise.all([waitFonts, ...waitImages]), new Promise((r) => setTimeout(r, 3500))]);
+}
 
-  const prevTitle = document.title;
-  if (title) document.title = title; // שם הקובץ בשמירה כ-PDF
-  const cleanup = () => {
-    document.title = prevTitle;
-    root.remove();
-    style.remove();
-  };
-  await new Promise((resolve) => {
+function printAndWait(win) {
+  return new Promise((resolve) => {
     let done = false;
-    const finish = () => { if (done) return; done = true; window.removeEventListener('afterprint', finish); setTimeout(() => { cleanup(); resolve(); }, 100); };
-    window.addEventListener('afterprint', finish);
-    window.print();
+    const finish = () => { if (done) return; done = true; win.removeEventListener('afterprint', finish); setTimeout(resolve, 100); };
+    win.addEventListener('afterprint', finish);
+    win.focus();
+    win.print();
     // במובייל print() לא חוסם ו-afterprint לא תמיד נורה
     setTimeout(finish, 60000);
   });
+}
+
+// מחשב: מסמך מבודד ב-iframe — בלי ה-CSS של האפליקציה, דיאלוגים פתוחים, מצב גלילה
+// או אלמנטים שתוספים מזריקים לדף, שעלולים להרחיב את עמוד ההדפסה ולחתוך את המסמך.
+async function printInFrame(bodyHtml, title) {
+  document.getElementById(PRINT_ROOT_ID)?.remove();
+  const frame = document.createElement('iframe');
+  frame.id = PRINT_ROOT_ID;
+  frame.setAttribute('aria-hidden', 'true');
+  frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0';
+  document.body.appendChild(frame);
+  const doc = frame.contentDocument;
+  doc.open();
+  doc.write(`<!doctype html><html dir="rtl" lang="he"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>${A4_DOC_CSS}
+${PAGE_CSS}
+html, body { margin: 0; padding: 0; background: #fff; }
+body .ff-doc { width: 100%; max-width: 186mm; padding: 0; }
+.ff-doc table { font-variant-numeric: tabular-nums; }
+</style></head><body>${bodyHtml}</body></html>`);
+  doc.close();
+  fluidColumns(doc.body);
+  await waitForAssets(doc, doc.body);
+  try {
+    await printAndWait(frame.contentWindow);
+  } finally {
+    frame.remove();
+  }
+}
+
+// נייד: שכבת הדפסה בתוך הדף, שכל השאר מוסתר בה
+async function printInPage(bodyHtml) {
+  document.getElementById(PRINT_ROOT_ID)?.remove();
+  document.getElementById(`${PRINT_ROOT_ID}-style`)?.remove();
+
+  const style = document.createElement('style');
+  style.id = `${PRINT_ROOT_ID}-style`;
+  style.textContent = `${A4_DOC_CSS}
+@media screen { #${PRINT_ROOT_ID} { display: none !important; } }
+@media print {
+  ${PAGE_CSS}
+  html, body { background: #fff !important; margin: 0 !important; padding: 0 !important; width: auto !important; min-width: 0 !important; height: auto !important; overflow: visible !important; }
+  html > *:not(head):not(body), body > *:not(#${PRINT_ROOT_ID}) { display: none !important; }
+  #${PRINT_ROOT_ID} { display: block !important; }
+  #${PRINT_ROOT_ID} .ff-doc { padding: 0 !important; width: 100% !important; max-width: 186mm; }
+}`;
+  const root = document.createElement('div');
+  root.id = PRINT_ROOT_ID;
+  root.setAttribute('dir', 'rtl');
+  root.innerHTML = bodyHtml;
+  fluidColumns(root);
+  document.head.appendChild(style);
+  document.body.appendChild(root);
+  try {
+    await waitForAssets(document, root);
+    await printAndWait(window);
+  } finally {
+    root.remove();
+    style.remove();
+  }
+}
+
+/**
+ * מדפיס מסמך A4. bodyHtml צריך להכיל אלמנט .ff-doc (עם או בלי <style> משלו).
+ * מחזיר Promise שמתממש אחרי שחלון ההדפסה נסגר (או אחרי זמן קצוב).
+ */
+export async function printA4({ title, bodyHtml }) {
+  const prevTitle = document.title;
+  if (title) document.title = title; // שם הקובץ בשמירה כ-PDF
+  try {
+    await (isMobileDevice() ? printInPage(bodyHtml) : printInFrame(bodyHtml, title || prevTitle));
+  } finally {
+    document.title = prevTitle;
+  }
 }
 
 /**

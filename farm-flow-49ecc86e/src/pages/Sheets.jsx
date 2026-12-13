@@ -348,7 +348,9 @@ export default function Sheets() {
   th { background: #eee; }
   tr:nth-child(even) td { background: #fafafa; }
   @page { size: A4 landscape; margin: 10mm; }
-  @media print { .noprint { display: none; } }
+  th, td { overflow-wrap: break-word; }
+  thead { display: table-header-group; } tr { break-inside: avoid; }
+  @media print { .noprint { display: none; } body { margin: 0; } }
 </style></head><body>
 <div class="noprint" style="margin-bottom:10px"><button onclick="window.print()">הדפס</button> <button onclick="window.close()">סגור</button></div>
 <h1>יריעות${currentFarm?.name ? ` - ${escHtml(currentFarm.name)}` : ""}</h1>

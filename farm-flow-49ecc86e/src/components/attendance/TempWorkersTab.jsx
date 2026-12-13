@@ -434,7 +434,11 @@ export default function TempWorkersTab({
   td.n,th.n{text-align:center}
   tfoot td{font-weight:bold;background:#f9fafb}
   h2{font-size:14px;margin:16px 0 6px}
-  @media print{body{margin:0}}
+  @page{size:A4 portrait;margin:12mm}
+  *{box-sizing:border-box}
+  th,td{overflow-wrap:break-word}
+  thead{display:table-header-group} tfoot{display:table-row-group} tr{break-inside:avoid}
+  @media print{body{margin:0} th,td{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
 </style></head><body>
 <h1>דוח עובדים זמניים — ${esc(reportTitle)}</h1>
 <div class="sub">${esc(monthLabel)} · הופק ${esc(format(new Date(), 'dd/MM/yyyy HH:mm'))}</div>

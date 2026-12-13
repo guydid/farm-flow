@@ -86,6 +86,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
   const [reportMode, setReportMode] = useState('product'); // 'product' = לפי פריט (ברירת מחדל), 'day' = לפי יום
   // סטטוסי תעודות בדוח הלקוח: 'open' = כל מה שלא הושלם/נשלח (ברירת מחדל), 'completed', 'shipped'
   const [reportStatuses, setReportStatuses] = useState(['open']);
+  const [reportSearch, setReportSearch] = useState('');
   const reportRef = useRef(null);
   const [salesSummary, setSalesSummary] = useState(null);
   const [isSummaryLoading, setIsSummaryLoading] = useState(false);
@@ -454,6 +455,17 @@ export default function WeighingCertificates({ mode = 'sale' }) {
     if (reportData?.customer?.id) buildCustomerReport(reportData.customer.id, next);
   };
 
+  const matchesReportStatus = (status, statuses) =>
+    statuses.includes(status === 'completed' || status === 'shipped' ? status : 'open');
+
+  // בבורר הדוח מופיעים רק מי שיש להם תעודות בסטטוסים שנבחרו
+  const partiesWithCerts = new Set(
+    (certificates || []).filter(c => c && matchesReportStatus(c.status, reportStatuses)).map(c => c.customer_id)
+  );
+  const reportParties = (customers || []).filter(c => partiesWithCerts.has(c.id));
+  const reportQuery = reportSearch.trim().toLowerCase();
+  const shownReportParties = reportParties.filter(c => (c.name || '').toLowerCase().includes(reportQuery));
+
   // דוח תעודות ללקוח לפי הסטטוסים שנבחרו (ברירת מחדל: פתוחות = לא הושלם/נשלח), מקובצות לפי יום עם פריטים
   const buildCustomerReport = async (customerId, statuses = reportStatuses) => {
     const customer = (customers || []).find(c => c.id === customerId);
@@ -461,10 +473,8 @@ export default function WeighingCertificates({ mode = 'sale' }) {
     setReportBusy(true);
     setReportData(null);
     try {
-      const sel = new Set(statuses);
-      const statusOk = (st) => (st === 'completed' || st === 'shipped') ? sel.has(st) : sel.has('open');
       const openCerts = (certificates || []).filter(c =>
-        c && c.customer_id === customerId && statusOk(c.status)
+        c && c.customer_id === customerId && matchesReportStatus(c.status, statuses)
       );
       if (openCerts.length === 0) {
         toast({ title: "אין תעודות", description: `אין ${reportStatusText(statuses).noun} ל${M.party} ${customer.name}` });
@@ -858,7 +868,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                      </DropdownMenuContent>
                    </DropdownMenu>
                  )}
-                 <Button variant="outline" onClick={() => { setReportOpen(true); setReportData(null); }}>
+                 <Button variant="outline" onClick={() => { setReportOpen(true); setReportData(null); setReportSearch(''); }}>
                     <FileText className="w-4 h-4 ml-2" />
                     {M.report}
                  </Button>
@@ -909,7 +919,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                 variant="outline"
                 size="sm"
                 className="sm:hidden w-full h-9"
-                onClick={() => { setReportOpen(true); setReportData(null); }}
+                onClick={() => { setReportOpen(true); setReportData(null); setReportSearch(''); }}
               >
                 <FileText className="w-4 h-4 ml-2" />
                 {M.reportLong}
@@ -1778,8 +1788,18 @@ export default function WeighingCertificates({ mode = 'sale' }) {
           {/* בחירת לקוח */}
           <div>
             <Label className="text-sm font-semibold">{isPurchase ? "בחר ספק" : "בחר לקוח"}</Label>
-            <div className="flex flex-wrap gap-2 mt-2">
-              {(customers || []).map(c => (
+            {reportParties.length > 0 && (
+              <Input
+                type="search"
+                value={reportSearch}
+                onChange={(e) => setReportSearch(e.target.value)}
+                placeholder={isPurchase ? "חיפוש ספק..." : "חיפוש לקוח..."}
+                aria-label={isPurchase ? "חיפוש ספק" : "חיפוש לקוח"}
+                className="mt-2"
+              />
+            )}
+            <div className="flex flex-wrap gap-2 mt-2 max-h-48 overflow-y-auto">
+              {shownReportParties.map(c => (
                 <button
                   key={c.id}
                   type="button"
@@ -1789,7 +1809,13 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                   {c.name}
                 </button>
               ))}
-              {(customers || []).length === 0 && <span className="text-sm text-gray-400">{M.noParties}</span>}
+              {shownReportParties.length === 0 && (
+                <span className="text-sm text-gray-500">
+                  {(customers || []).length === 0 ? M.noParties
+                    : reportParties.length === 0 ? `אין ${isPurchase ? 'ספקים' : 'לקוחות'} עם תעודות בסטטוס שנבחר`
+                    : 'לא נמצאו תוצאות לחיפוש'}
+                </span>
+              )}
             </div>
           </div>
 
