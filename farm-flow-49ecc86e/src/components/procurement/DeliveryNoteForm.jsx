@@ -111,8 +111,8 @@ export default function DeliveryNoteForm({ open, onOpenChange, farmId, note, ord
             </div>
             <div className="space-y-1"><Label>{isIn ? "ספק *" : "לקוח *"}</Label>
               {isIn
-                ? <EntitySelect options={suppliers} value={form.supplier_id} onValueChange={(v) => set({ supplier_id: v })} quickAdd="supplier" farmId={farmId} onCreated={(r) => onPartyCreated?.("supplier", r)} placeholder="בחר ספק" disabled={!!form.order_id} />
-                : <EntitySelect options={customers} value={form.customer_id} onValueChange={(v) => set({ customer_id: v })} quickAdd="customer" farmId={farmId} onCreated={(r) => onPartyCreated?.("customer", r)} placeholder="בחר לקוח" disabled={!!form.order_id} />}
+                ? <EntitySelect searchable options={suppliers} value={form.supplier_id} onValueChange={(v) => set({ supplier_id: v })} quickAdd="supplier" farmId={farmId} onCreated={(r) => onPartyCreated?.("supplier", r)} placeholder="בחר ספק" disabled={!!form.order_id} />
+                : <EntitySelect searchable options={customers} value={form.customer_id} onValueChange={(v) => set({ customer_id: v })} quickAdd="customer" farmId={farmId} onCreated={(r) => onPartyCreated?.("customer", r)} placeholder="בחר לקוח" disabled={!!form.order_id} />}
             </div>
             <div className="space-y-1"><Label>מספר תעודה</Label><Input value={form.note_number} onChange={(e) => set({ note_number: e.target.value })} placeholder={isIn ? "המספר שעל תעודת הספק" : "נוצר אוטומטית"} /></div>
             <div className="space-y-1"><Label>תאריך אספקה</Label><DateInput value={form.delivery_date} onChange={(e) => set({ delivery_date: e.target.value })} /></div>

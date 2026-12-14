@@ -70,8 +70,8 @@ export default function OrderForm({ open, onOpenChange, farmId, order, direction
             <div className="space-y-1">
               <Label>{isPurchase ? "ספק *" : "לקוח *"}</Label>
               {isPurchase
-                ? <EntitySelect options={suppliers} value={form.supplier_id} onValueChange={(v) => set({ supplier_id: v })} quickAdd="supplier" farmId={farmId} onCreated={(r) => onPartyCreated?.("supplier", r)} placeholder="בחר ספק" />
-                : <EntitySelect options={customers} value={form.customer_id} onValueChange={(v) => set({ customer_id: v })} quickAdd="customer" farmId={farmId} onCreated={(r) => onPartyCreated?.("customer", r)} placeholder="בחר לקוח" />}
+                ? <EntitySelect searchable options={suppliers} value={form.supplier_id} onValueChange={(v) => set({ supplier_id: v })} quickAdd="supplier" farmId={farmId} onCreated={(r) => onPartyCreated?.("supplier", r)} placeholder="בחר ספק" />
+                : <EntitySelect searchable options={customers} value={form.customer_id} onValueChange={(v) => set({ customer_id: v })} quickAdd="customer" farmId={farmId} onCreated={(r) => onPartyCreated?.("customer", r)} placeholder="בחר לקוח" />}
             </div>
             <div className="space-y-1"><Label>מספר הזמנה</Label><Input value={form.order_number} onChange={(e) => set({ order_number: e.target.value })} placeholder="נוצר אוטומטית" /></div>
             <div className="space-y-1"><Label>תאריך הזמנה</Label><DateInput value={form.order_date} onChange={(e) => set({ order_date: e.target.value })} /></div>

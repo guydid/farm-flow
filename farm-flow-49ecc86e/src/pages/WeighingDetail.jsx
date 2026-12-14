@@ -12,6 +12,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import EntitySelect from "@/components/common/EntitySelect";
+import { sortByUsage } from "@/lib/sortByUsage";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "@/components/ui/table";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -234,7 +236,8 @@ export default function WeighingDetail({ mode = 'sale' }) {
         pricingsData,
         settingsData,
         packagingsData,
-        palletTypesData
+        palletTypesData,
+        allCertificates
       ] = await Promise.all([
         WeighingCertificate.get(certificateId),
         WeighingItem.filter({ certificate_id: certificateId }),
@@ -243,7 +246,9 @@ export default function WeighingDetail({ mode = 'sale' }) {
         isPurchase ? Promise.resolve([]) : getListCached(`customer_pricing_${fid}`, () => CustomerProductPricing.filter(farmFilter)),
         getListCached(`company_settings_${fid}`, () => CompanySettings.filter(farmFilter)),
         getListCached(`packaging_${fid}`, () => Packaging.filter(farmFilter)),
-        getListCached('pallet_types', () => PalletType.list())
+        getListCached('pallet_types', () => PalletType.list()),
+        // לסידור בורר הלקוח לפי תדירות — כישלון לא חוסם את התעודה
+        WeighingCertificate.filter(farmFilter).catch(() => [])
       ]);
 
       setCertificate(certificateData ? safeObject(fromStored(certificateData)) : null);
@@ -252,7 +257,7 @@ export default function WeighingDetail({ mode = 'sale' }) {
       // ברכש: רק חקלאים (אם סומנו), ותמיד גם הספק שכבר בתעודה
       const partyList = safeArray(customersData);
       const farmerList = isPurchase ? partyList.filter(s => s.is_farmer || s.id === certificateData?.supplier_id) : [];
-      setCustomers(isPurchase ? farmerList : partyList);
+      setCustomers(sortByUsage(isPurchase ? farmerList : partyList, safeArray(allCertificates), isPurchase ? 'supplier_id' : 'customer_id'));
       setCustomerPricings(safeArray(pricingsData));
       
       const compSettings = safeObject(safeArray(settingsData)[0] || null);
@@ -707,19 +712,8 @@ export default function WeighingDetail({ mode = 'sale' }) {
       </div>
       <div>
         <Label>{M.party}:</Label>
-        <Select value={safeObject(certificateFormData).customer_id || ""} onValueChange={handleCustomerChange}>
-          <SelectTrigger>
-            <SelectValue placeholder={M.pick}/>
-          </SelectTrigger>
-          <SelectContent>
-            {safeArray(customers).map(customer => {
-              const safeCust = safeObject(customer);
-              return safeCust.id && (
-                <SelectItem key={safeCust.id} value={safeCust.id}>{safeCust.name}</SelectItem>
-              );
-            })}
-          </SelectContent>
-        </Select>
+        <EntitySelect searchable options={safeArray(customers).filter(c => c?.id)} value={safeObject(certificateFormData).customer_id || ""}
+          onValueChange={handleCustomerChange} placeholder={M.pick} />
       </div>
       <div>
         <Label>נהג:</Label>

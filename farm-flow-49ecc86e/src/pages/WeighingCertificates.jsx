@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import EntitySelect from "@/components/common/EntitySelect";
+import { sortByUsage } from "@/lib/sortByUsage";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { format, parseISO, isToday, isYesterday } from "date-fns";
 import { he } from 'date-fns/locale'; // Import Hebrew locale
@@ -458,11 +459,14 @@ export default function WeighingCertificates({ mode = 'sale' }) {
   const matchesReportStatus = (status, statuses) =>
     statuses.includes(status === 'completed' || status === 'shipped' ? status : 'open');
 
+  // תעודות ברכש כבר מומרות ל-customer_id (fromStored)
+  const sortedCustomers = sortByUsage(customers, certificates);
+
   // בבורר הדוח מופיעים רק מי שיש להם תעודות בסטטוסים שנבחרו
   const partiesWithCerts = new Set(
     (certificates || []).filter(c => c && matchesReportStatus(c.status, reportStatuses)).map(c => c.customer_id)
   );
-  const reportParties = (customers || []).filter(c => partiesWithCerts.has(c.id));
+  const reportParties = sortedCustomers.filter(c => partiesWithCerts.has(c.id));
   const reportQuery = reportSearch.trim().toLowerCase();
   const shownReportParties = reportParties.filter(c => (c.name || '').toLowerCase().includes(reportQuery));
 
@@ -1618,9 +1622,9 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                 <>
                   <div>
                     <Label className="text-base font-semibold">{M.party} *</Label>
-                    <EntitySelect
+                    <EntitySelect searchable
                       className="mt-1"
-                      options={customers}
+                      options={sortedCustomers}
                       value={formData.customer_id}
                       onValueChange={(value) => setFormData(prev => ({ ...prev, customer_id: value }))}
                       placeholder={M.pickParty}
@@ -1676,10 +1680,10 @@ export default function WeighingCertificates({ mode = 'sale' }) {
 
                   <div>
                       <Label htmlFor="wc-customer">{M.partyName}</Label>
-                      <EntitySelect
+                      <EntitySelect searchable
                         id="wc-customer"
                         className="mt-1"
-                        options={customers}
+                        options={sortedCustomers}
                         value={formData.customer_id}
                         onValueChange={(value) => setFormData(prev => ({ ...prev, customer_id: value }))}
                         placeholder={M.pickParty}
@@ -1879,7 +1883,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
             open={!!customerPayment}
             onOpenChange={(o) => { if (!o) setCustomerPayment(null); }}
             farmId={currentFarm?.id}
-            customers={customers}
+            customers={sortedCustomers}
             defaultCustomerId={customerPayment?.customerId}
             preselectCertIds={customerPayment?.certIds}
             onSaved={() => { if (selectMode) exitSelectMode(); else setSelectedCertificates(new Set()); loadData(); }}
@@ -1895,7 +1899,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
             onOpenChange={setLedgerOpen}
             farmId={currentFarm?.id}
             farmName={currentFarm?.name}
-            customers={customers}
+            customers={sortedCustomers}
           />
         </>
       )}

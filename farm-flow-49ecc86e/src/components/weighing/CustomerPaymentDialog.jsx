@@ -228,7 +228,7 @@ export default function CustomerPaymentDialog({ open, onOpenChange, farmId, cust
           ) : (
           <div>
             <Label>לקוח *</Label>
-            <EntitySelect className="mt-1" options={customers} value={customerId} onValueChange={(v) => { setCustomerId(v); setAlloc({}); setAmount(""); setAmountTouched(false); }} placeholder="בחר לקוח..." />
+            <EntitySelect searchable className="mt-1" options={customers} value={customerId} onValueChange={(v) => { setCustomerId(v); setAlloc({}); setAmount(""); setAmountTouched(false); }} placeholder="בחר לקוח..." />
           </div>
           )}
 
