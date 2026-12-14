@@ -16,18 +16,9 @@ import { Loader2, Edit, Trash2, Plus, Wrench, FileText, Upload, Receipt } from "
 import { createPageUrl } from "@/utils";
 import { Badge } from "@/components/ui/badge";
 import { UploadPrivateFile, CreateFileSignedUrl } from "@/integrations/Core";
-import { getToken } from "@/api/localClient";
+import { fileHref } from "@/lib/fileUrl";
 
 import { DateInput } from "@/components/ui/date-input";
-// מוסיף טוקן לקבצי /uploads כדי שהשרת יאמת את הבקשה הסטטית
-function withToken(url) {
-  if (!url) return url;
-  try {
-    const u = new URL(url, window.location.origin);
-    if (u.pathname.startsWith("/uploads")) { u.searchParams.set("token", getToken() || ""); return u.toString(); }
-    return url;
-  } catch { return url; }
-}
 
 const vehicleTypeTranslations = {
     tractor: "טרקטור", private_car: "רכב פרטי", truck: "משאית", harvester: "קומביין", sprayer: "מרסס", forklift: "מלגזה", other: "אחר"
@@ -249,7 +240,7 @@ export default function VehicleDetail() {
         }
         // קבצי /uploads (כולל חשבוניות מקושרות) — פתיחה ישירה עם טוקן
         if (/\/uploads\//.test(fileUri)) {
-            window.open(withToken(fileUri), '_blank');
+            window.open(fileHref(fileUri), '_blank');
             return;
         }
         try {
@@ -280,7 +271,7 @@ export default function VehicleDetail() {
                 <h4 className="font-semibold">{title}</h4>
                 {data.end_date && <ExpiryBadge dateStr={data.end_date} />}
                 {data.policy_url && (
-                    <a href={withToken(data.policy_url)} target="_blank" rel="noopener noreferrer" className="text-xs text-indigo-600 hover:underline inline-flex items-center gap-1">
+                    <a href={fileHref(data.policy_url)} target="_blank" rel="noopener noreferrer" className="text-xs text-indigo-600 hover:underline inline-flex items-center gap-1">
                         <FileText className="w-3 h-3" /> פוליסה
                     </a>
                 )}

@@ -3,7 +3,7 @@
 // מקטינים ל-PNG ושומרים כ-data URL ב-localStorage — כך הוא זמין גם לפני התחברות ובלי טוקן ב-URL.
 import { useEffect, useState } from 'react';
 import { CompanySettings } from '@/entities/all';
-import { getToken } from '@/api/localClient';
+import { fileHref } from '@/lib/fileUrl';
 
 const KEY = 'ff_brand';
 const EVENT = 'ff-brand-changed';
@@ -81,8 +81,8 @@ function widePng(img) {
 }
 
 async function fetchImage(url) {
-  const sep = url.includes('?') ? '&' : '?';
-  const res = await fetch(url.includes('/uploads/') ? `${url}${sep}token=${encodeURIComponent(getToken() || '')}` : url);
+  const src = fileHref(url);
+  const res = await fetch(src, src.includes('/uploads/') ? { credentials: 'include' } : undefined);
   if (!res.ok) throw new Error(`logo HTTP ${res.status}`);
   const blobUrl = URL.createObjectURL(await res.blob());
   try {

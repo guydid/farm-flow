@@ -12,6 +12,7 @@ const fs = require('fs');
 const multer = require('multer');
 const https  = require('https');
 const net    = require('net');
+const { MANAGERS, WRITERS, canReadEntity, fieldWorkerAllowed } = require('./access');
 
 /* helper: make an HTTPS request and return { status, body } — forces IPv4 to avoid IPv6 timeout */
 function httpsRequest(options, postBody) {
@@ -211,21 +212,14 @@ fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
 // Serve uploaded files — require valid JWT
 app.use('/uploads', (req, res, next) => {
-  const token = (req.headers.authorization || '').replace('Bearer ', '') ||
-    (req.query.token || '');
+  const token = fileToken(req);
   if (!token) return res.status(401).json({ error: 'Unauthorized' });
   const sess = verifySessionToken(token);
   if (!sess) return res.status(401).json({ error: 'Invalid token' });
-  // קובץ רשום (הועלה אחרי 25/10/2026) מוגש רק לחברי המשק שלו / למעלה / לאדמין
-  const fname = path.basename(req.path);
-  const reg = db.prepare("SELECT farm_id, data FROM entities WHERE entity_type = 'uploads' AND id = ?").get(`up_${fname}`);
-  if (reg) {
-    const u = getUser(sess.id);
-    let uploader = null; try { uploader = JSON.parse(reg.data).uploader_id; } catch { /* ignore */ }
-    if (!u || !(u.is_admin || uploader === u.id || (reg.farm_id && u.farm_ids.includes(reg.farm_id)))) {
-      return res.status(403).json({ error: 'Forbidden' });
-    }
-  }
+  // קובץ מוגש רק לפי רשומת הבעלות שלו (ראה userCanAccessUpload)
+  let fname; try { fname = decodeURIComponent(req.path).slice(1); } catch { return res.status(404).json({ error: 'Not found' }); }
+  if (!fname || /[\/\\]/.test(fname)) return res.status(404).json({ error: 'Not found' });
+  if (!userCanAccessUpload(getUser(sess.id), fname)) return res.status(403).json({ error: 'Forbidden' });
   // רק סוגי קבצים מוכרים מוגשים; כל השאר כהורדה (הגנה מ-XSS בקבצים ישנים)
   const ext = path.extname(req.path).toLowerCase();
   if (!UPLOAD_EXTS.has(ext)) res.setHeader('Content-Disposition', 'attachment');
@@ -279,20 +273,21 @@ async function generateThumbnail(srcPath, outPath, width) {
 }
 
 app.get('/api/files/thumb/:filename', async (req, res) => {
-  const token = (req.headers.authorization || '').replace('Bearer ', '') || (req.query.token || '');
-  if (!verifySessionToken(token)) return res.status(401).json({ error: 'Unauthorized' });
+  const sess = verifySessionToken(fileToken(req));
+  if (!sess) return res.status(401).json({ error: 'Unauthorized' });
 
   const name = String(req.params.filename || '');
   if (!/^[A-Za-z0-9._-]+$/.test(name) || name.includes('..')) return res.status(400).json({ error: 'Bad filename' });
   const width = THUMB_SIZES.includes(parseInt(req.query.w, 10)) ? parseInt(req.query.w, 10) : 400;
 
+  if (!userCanAccessUpload(getUser(sess.id), name)) return res.status(403).json({ error: 'Forbidden' });
   const srcPath = path.join(UPLOADS_DIR, name);
   if (!fs.existsSync(srcPath)) return res.status(404).json({ error: 'Not found' });
   const outPath = path.join(THUMBS_DIR, `${name}.${width}.jpg`);
 
   try {
     if (!fs.existsSync(outPath)) await generateThumbnail(srcPath, outPath, width);
-    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
     res.type('image/jpeg');
     fs.createReadStream(outPath).pipe(res);
   } catch (err) {
@@ -347,6 +342,24 @@ function bumpTokenVersion(userId) {
   db.prepare('UPDATE users SET token_version = COALESCE(token_version, 0) + 1, updated_at = ? WHERE id = ?').run(NOW(), userId);
 }
 
+// תמונות וקישורי קבצים לא יכולים לשלוח כותרת Authorization — הם מזדהים בעוגיית HttpOnly,
+// כך שהסשן לעולם לא מופיע בכתובת (ולכן לא בלוגים). העוגייה תקפה לנתיבי קבצים בלבד.
+const FILE_COOKIE = 'ff_files';
+function readFileCookie(req) {
+  const m = String(req.headers.cookie || '').match(/(?:^|;\s*)ff_files=([^;]+)/);
+  return m ? m[1] : null;
+}
+function setFileCookie(req, res, value, maxAge) {
+  res.append('Set-Cookie', `${FILE_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${req.secure ? '; Secure' : ''}`);
+}
+const bearerToken = (req) => (String(req.headers.authorization || '').startsWith('Bearer ') ? req.headers.authorization.slice(7) : null);
+function fileToken(req) { return bearerToken(req) || readFileCookie(req); }
+function fileAuth(req, _res, next) {
+  const c = !req.headers.authorization && readFileCookie(req);
+  if (c) req.headers.authorization = `Bearer ${c}`;
+  next();
+}
+
 function authMiddleware(req, res, next) {
   const authHeader = req.headers.authorization;
   const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
@@ -354,6 +367,7 @@ function authMiddleware(req, res, next) {
   const payload = verifySessionToken(token);
   if (!payload) return res.status(401).json({ error: 'Invalid token', type: 'auth_required' });
   req.user = payload;
+  if (readFileCookie(req) !== token) setFileCookie(req, res, token, 30 * 24 * 3600);
   next();
 }
 
@@ -523,6 +537,27 @@ function getFarmMember(farmId, userId) {
   return db.prepare('SELECT * FROM farm_members WHERE farm_id = ? AND user_id = ?').get(farmId, userId);
 }
 
+// 403 unless the user holds one of `roles` in their current farm
+function denyUnlessRole(res, user, roles) {
+  if (user.is_admin || roles.includes(getFarmMember(user.current_farm_id, user.id)?.role)) return false;
+  res.status(403).json({ error: 'אין הרשאה לפעולה זו במשק' });
+  return true;
+}
+
+// מחיקת משק: כל הרשומות, החברויות, ההתראות וטוקני הסוכנים שלו
+function deleteFarms(ids) {
+  if (!ids.length) return;
+  const ph = ids.map(() => '?').join(',');
+  db.transaction(() => {
+    db.prepare(`DELETE FROM entities WHERE farm_id IN (${ph})`).run(...ids);
+    db.prepare(`DELETE FROM entities WHERE entity_type = 'farms' AND id IN (${ph})`).run(...ids);
+    db.prepare(`DELETE FROM farm_members WHERE farm_id IN (${ph})`).run(...ids);
+    db.prepare(`DELETE FROM mcp_tokens WHERE farm_id IN (${ph})`).run(...ids);
+    db.prepare(`DELETE FROM notification_reads WHERE notification_id IN (SELECT id FROM notifications WHERE farm_id IN (${ph}))`).run(...ids);
+    db.prepare(`DELETE FROM notifications WHERE farm_id IN (${ph})`).run(...ids);
+  })();
+}
+
 // ─── TRIAL (תקופת ניסיון) ─────────────────────────────────────────────────────
 // משק שנפתח בהרשמה עצמית מקבל plan='trial' + trial_ends_at. בסיום התקופה המשק עובר
 // לצפייה בלבד (כל כתיבה נחסמת ב-402) עד שמנהל המערכת מאריך/מפעיל. משקים בלי plan — ללא הגבלה.
@@ -565,6 +600,20 @@ app.use('/api', (req, res, next) => {
     }
   }
   next();
+});
+
+// חשבון עובד שדה מוגבל למסך הזנה אחד — גם בצד השרת
+app.use('/api', (req, res, next) => {
+  const payload = verifySessionToken(bearerToken(req));
+  if (!payload) return next(); // הראוט עצמו יחזיר 401
+  const user = getUser(payload.id);
+  if (!user?.field_worker || user.is_admin || fieldWorkerAllowed(req.method, req.path)) return next();
+  res.status(403).json({ error: 'אין הרשאה' });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  setFileCookie(req, res, '', 0);
+  res.json({ success: true });
 });
 
 // ─── HEALTH ───────────────────────────────────────────────────────────────────
@@ -633,28 +682,56 @@ function findFarmByAttendanceKey(key) {
 // and their current farm. Access = admin, uploader, or member of that farm. Files from
 // before the registry exist only as references inside farm rows — those are allowed when
 // some row of the user's farms references them.
-function registerUpload(file, user) {
+function recordUpload(filename, farmId, extra = {}) {
   try {
     const now = NOW();
     db.prepare("INSERT OR REPLACE INTO entities (id, entity_type, farm_id, data, created_at, updated_at) VALUES (?, 'uploads', ?, ?, ?, ?)")
-      .run(`up_${file.filename}`, user?.current_farm_id || null,
-        JSON.stringify({ filename: file.filename, original_name: file.originalname, size: file.size, uploader_id: user?.id || null }), now, now);
+      .run(`up_${filename}`, farmId || null, JSON.stringify({ filename, ...extra }), now, now);
   } catch (e) { console.error('[upload] register failed:', e.message); }
+}
+function registerUpload(file, user) {
+  recordUpload(file.filename, user?.current_farm_id, { original_name: file.originalname, size: file.size, uploader_id: user?.id || null });
 }
 function userCanAccessUpload(user, filename) {
   if (!user || !filename) return false;
   if (user.is_admin) return true;
   const reg = db.prepare("SELECT farm_id, data FROM entities WHERE entity_type = 'uploads' AND id = ?").get(`up_${filename}`);
-  if (reg) {
-    if (reg.farm_id && user.farm_ids.includes(reg.farm_id)) return true;
-    try { if (JSON.parse(reg.data).uploader_id === user.id) return true; } catch { /* ignore */ }
-    return false;
-  }
-  if (!user.farm_ids.length) return false;
-  const ph = user.farm_ids.map(() => '?').join(',');
-  const ref = db.prepare(`SELECT 1 FROM entities WHERE farm_id IN (${ph}) AND data LIKE ? LIMIT 1`).get(...user.farm_ids, `%/uploads/${filename}%`);
-  return !!ref;
+  if (!reg) return false;
+  let d = {}; try { d = JSON.parse(reg.data); } catch { /* ignore */ }
+  // קובץ ללא משק (הועלה לפני פתיחת משק) — למעלה בלבד
+  if (!reg.farm_id) return d.uploader_id === user.id;
+  return [reg.farm_id, ...(d.shared_farm_ids || [])].some(f => user.farm_ids.includes(f));
 }
+
+// חד-פעמי: קבצים שנשמרו בלי רשומת בעלות משויכים למשקים שמפנים אליהם עכשיו. אחרי הריצה
+// הזו הפניה ברשומה כבר לא מעניקה גישה.
+(function backfillUploadRegistry() {
+  const FLAG = 'uploads_registry_backfilled';
+  if (db.prepare('SELECT 1 FROM system_settings WHERE key = ?').get(FLAG)) return;
+  const unrecorded = new Set(fs.readdirSync(UPLOADS_DIR, { withFileTypes: true }).filter(e => e.isFile()).map(e => e.name)
+    .filter(n => !db.prepare("SELECT 1 FROM entities WHERE entity_type = 'uploads' AND id = ?").get(`up_${n}`)));
+  const owners = new Map();
+  const rows = db.prepare("SELECT CASE WHEN entity_type = 'farms' THEN id ELSE farm_id END AS farm, data FROM entities WHERE entity_type != 'uploads'").all();
+  for (const { farm, data } of rows) {
+    if (!farm) continue;
+    // /uploads/<name> בקישור, או "<name>" כערך שלם (file_name)
+    for (const m of String(data || '').matchAll(/\/uploads\/([^"'?#\\\/\s]+)|"([^"\\\/]+\.[A-Za-z0-9]{3,4})"/g)) {
+      let name = m[1] || m[2];
+      try { name = decodeURIComponent(name); } catch { /* שם כפי שהוא */ }
+      if (!unrecorded.has(name)) continue;
+      if (!owners.has(name)) owners.set(name, new Set());
+      owners.get(name).add(farm);
+    }
+  }
+  db.transaction(() => {
+    for (const [name, farms] of owners) {
+      const [first, ...rest] = farms;
+      recordUpload(name, first, { shared_farm_ids: rest, backfilled: true });
+    }
+    db.prepare('INSERT OR REPLACE INTO system_settings (key, value, updated_at) VALUES (?, ?, ?)').run(FLAG, '1', NOW());
+  })();
+  console.log(`[uploads] ownership recorded for ${owners.size} files; ${unrecorded.size - owners.size} unreferenced files are admin-only`);
+})();
 
 // Anthropic AI settings
 app.get('/api/settings/ai', authMiddleware, (req, res) => {
@@ -745,6 +822,7 @@ app.get('/api/settings/bookkeeper', authMiddleware, (req, res) => {
 app.put('/api/settings/bookkeeper', authMiddleware, (req, res) => {
   const user = getUser(req.user.id);
   if (!user?.current_farm_id) return res.status(400).json({ error: 'משתמש ללא חוות ברירת מחדל' });
+  if (denyUnlessRole(res, user, MANAGERS)) return;
   const { recipient_email, cc_email, auto_send } = req.body || {};
   const r = recipient_email ? String(recipient_email).trim() : null;
   const c = cc_email ? String(cc_email).trim() : null;
@@ -1981,6 +2059,7 @@ app.post('/api/invoices/:id/reextract', authMiddleware, reextractLimiter, async 
   const filename = path.basename(String(inv.file_name || String(inv.file_url).split('?')[0]));
   const filePath = path.join(UPLOADS_DIR, filename);
   if (!/^[A-Za-z0-9._-]+$/.test(filename) || path.dirname(filePath) !== UPLOADS_DIR) return res.status(400).json({ error: 'שם קובץ לא תקין' });
+  if (!userCanAccessUpload(user, filename)) return res.status(403).json({ error: 'Forbidden' });
   if (!fs.existsSync(filePath)) return res.status(404).json({ error: 'קובץ החשבונית לא נמצא בשרת', code: 'no_file' });
 
   let method, extracted;
@@ -2126,6 +2205,7 @@ app.post('/api/invoices/scan', authMiddleware, aiLimiter,
     const hostWithoutPort = host.split(':')[0];
     const protocol = req.headers['x-forwarded-proto'] || 'http';
     const file_url = `${protocol}://${hostWithoutPort}/uploads/${pdfName}`;
+    recordUpload(pdfName, farmId, { original_name: originalName, uploader_id: user.id });
 
     const supplier = extractionError ? null : findOrCreateSupplier(farmId, {
       name: extracted.supplier_name,
@@ -2182,6 +2262,7 @@ app.post('/api/invoices/:id/send', authMiddleware, aiLimiter, async (req, res) =
   const filename = path.basename(String(inv.file_name || String(inv.file_url).split('?')[0]));
   const filePath = path.join(UPLOADS_DIR, filename);
   if (!/^[A-Za-z0-9._-]+$/.test(filename) || path.dirname(filePath) !== UPLOADS_DIR) return res.status(400).json({ error: 'שם קובץ לא תקין' });
+  if (!userCanAccessUpload(user, filename)) return res.status(403).json({ error: 'Forbidden' });
   if (!fs.existsSync(filePath)) return res.status(404).json({ error: 'קובץ החשבונית לא נמצא בשרת' });
 
   try {
@@ -2199,6 +2280,7 @@ app.post('/api/invoices/:id/send', authMiddleware, aiLimiter, async (req, res) =
     // שמירת עותק PDF על השרת (נגיש דרך /uploads עם טוקן)
     const pdfName = `${req.params.id}.pdf`;
     fs.writeFileSync(path.join(UPLOADS_DIR, pdfName), pdf);
+    recordUpload(pdfName, farmId, { uploader_id: req.user.id });
     const host = req.headers['x-forwarded-host'] || req.headers.host || 'localhost';
     const hostNoPort = host.split(':')[0];
     const proto = req.headers['x-forwarded-proto'] || 'http';
@@ -2253,6 +2335,11 @@ function getGmailConnectionForUser(farmId, userId) {
     if (d.user_id === userId) return { id: r.id, ...d };
   }
   return null;
+}
+
+function canWriteFarm(userId, farmId) {
+  const u = getUser(userId);
+  return !!u && u.is_active !== 0 && (!!u.is_admin || WRITERS.includes(getFarmMember(farmId, userId)?.role));
 }
 
 function setGmailConnectionForUser(farmId, userId, data) {
@@ -2388,6 +2475,7 @@ app.get('/api/gmail/connect', authMiddleware, (req, res) => {
   if (!GOOGLE_CLIENT_ID || !GOOGLE_CLIENT_SECRET) return res.status(400).json({ error: 'Google OAuth לא הוגדר בשרת' });
   const user = getUser(req.user.id);
   if (!user?.current_farm_id) return res.status(400).json({ error: 'משתמש ללא חוות ברירת מחדל' });
+  if (denyUnlessRole(res, user, WRITERS)) return;
   // Signed state — survives the redirect to Google and back
   const state = jwt.sign({ user_id: user.id, farm_id: user.current_farm_id, kind: 'gmail' }, JWT_SECRET, { expiresIn: '15m' });
   const params = new URLSearchParams({
@@ -2410,6 +2498,7 @@ app.get('/api/gmail/callback', async (req, res) => {
   try { payload = jwt.verify(state, JWT_SECRET); }
   catch { return res.redirect(`${APP_BASE_URL}/Settings?tab=gmail&error=state_expired`); }
   if (payload.kind !== 'gmail') return res.redirect(`${APP_BASE_URL}/Settings?tab=gmail&error=bad_state`);
+  if (!canWriteFarm(payload.user_id, payload.farm_id)) return res.redirect(`${APP_BASE_URL}/Settings?tab=gmail&error=forbidden`);
   try {
     const tokenBody = new URLSearchParams({
       code, client_id: GOOGLE_CLIENT_ID, client_secret: GOOGLE_CLIENT_SECRET,
@@ -2470,6 +2559,7 @@ app.get('/api/gmail/callback', async (req, res) => {
 app.put('/api/gmail/settings', authMiddleware, (req, res) => {
   const user = getUser(req.user.id);
   if (!user?.current_farm_id) return res.status(400).json({ error: 'משתמש ללא חוות ברירת מחדל' });
+  if (denyUnlessRole(res, user, WRITERS)) return;
   const conn = getGmailConnectionForUser(user.current_farm_id, req.user.id);
   if (!conn) return res.status(404).json({ error: 'אין חיבור Gmail' });
   const { label, auto_sync, subject_filter, sync_interval_min } = req.body || {};
@@ -2497,6 +2587,7 @@ app.delete('/api/gmail/disconnect', authMiddleware, (req, res) => {
 app.post('/api/gmail/sync', authMiddleware, async (req, res) => {
   const user = getUser(req.user.id);
   if (!user?.current_farm_id) return res.status(400).json({ error: 'משתמש ללא חוות ברירת מחדל' });
+  if (denyUnlessRole(res, user, WRITERS)) return;
   const conn = getGmailConnectionForUser(user.current_farm_id, req.user.id);
   if (!conn) return res.status(404).json({ error: 'אין חיבור Gmail' });
   if (conn.needs_reauth) {
@@ -2622,6 +2713,7 @@ app.get('/api/gmail/ignore-rules', authMiddleware, (req, res) => {
 app.delete('/api/gmail/ignore-rules/:id', authMiddleware, (req, res) => {
   const user = getUser(req.user.id);
   if (!user?.current_farm_id) return res.status(400).json({ error: 'משתמש ללא חוות ברירת מחדל' });
+  if (denyUnlessRole(res, user, MANAGERS)) return;
   const row = db.prepare("SELECT farm_id FROM entities WHERE entity_type='gmail_ignore_rules' AND id=?").get(req.params.id);
   if (!row) return res.json({ success: true });
   if (row.farm_id !== user.current_farm_id) return res.status(403).json({ error: 'Forbidden' });
@@ -3119,6 +3211,7 @@ async function runGmailSync(farmId, conn, opts = {}) {
           const localName = `gmail_${uuidv4()}${safeExt}`;
           const localPath = path.join(UPLOADS_DIR, localName);
           fs.writeFileSync(localPath, buf);
+          recordUpload(localName, farmId, { original_name: att.filename, uploader_id: conn.user_id });
 
           // חילוץ AI — אם נכשל (למשל אין מפתח Claude ל-PDF), עדיין שומרים את החשבונית
           // כ"ממתינה" עם הקובץ המצורף, כדי שהמשתמש ימלא ידנית. כך הייבוא מהמייל עובד תמיד.
@@ -3179,6 +3272,7 @@ async function runGmailSync(farmId, conn, opts = {}) {
           if (dup) {
             console.log(`[gmail-sync] duplicate of invoice ${dup.id} (${att.filename}) — skipped`);
             fs.unlinkSync(localPath);
+            db.prepare("DELETE FROM entities WHERE entity_type = 'uploads' AND id = ?").run(`up_${localName}`);
             skipped++;
             reportProgress('scanning');
             continue;
@@ -3253,6 +3347,7 @@ async function gmailPollerTick() {
       let conn;
       try { conn = { id: r.id, ...JSON.parse(r.data || '{}') }; } catch { continue; }
       if (conn.auto_sync === false) continue;
+      if (!canWriteFarm(conn.user_id, r.farm_id)) continue; // הוסר מהמשק או הפך לצופה
       // חיבור מת (invalid_grant) לא ינסה שוב לבד — רק חיבור מחדש של המשתמש מנקה את הדגל.
       // בלי זה הפולר מכה ב-Google כל דקה עד אינסוף (~1,400 בקשות כושלות ביום).
       if (conn.needs_reauth) continue;
@@ -3333,6 +3428,7 @@ app.post('/api/extract-face', authMiddleware, async (req, res) => {
     const outName = `face_${uuidv4()}.jpg`;
     const outPath = path.join(UPLOADS_DIR, outName);
     await image.quality(88).writeAsync(outPath);
+    registerUpload({ filename: outName }, getUser(req.user.id));
 
     // Build URL same way as /upload
     const host = req.headers['x-forwarded-host'] || req.headers.host || 'localhost';
@@ -3936,12 +4032,7 @@ app.delete('/api/admin/users/:id', authMiddleware, adminMiddleware, (req, res) =
   // נמחקים רק משקים שהמשתמש בעלים בהם ואין בהם בעלים נוסף; ממשקים אחרים הוא רק מוסר
   const farmIds = db.prepare("SELECT farm_id FROM farm_members WHERE user_id = ? AND role = 'owner'").all(id).map(r => r.farm_id)
     .filter(fid => db.prepare("SELECT COUNT(*) c FROM farm_members WHERE farm_id = ? AND role = 'owner' AND user_id != ?").get(fid, id).c === 0);
-  if (farmIds.length > 0) {
-    const ph = farmIds.map(() => '?').join(',');
-    db.prepare(`DELETE FROM entities WHERE farm_id IN (${ph})`).run(...farmIds);
-    db.prepare(`DELETE FROM entities WHERE entity_type = 'farms' AND id IN (${ph})`).run(...farmIds);
-    db.prepare(`DELETE FROM farm_members WHERE farm_id IN (${ph})`).run(...farmIds);
-  }
+  deleteFarms(farmIds);
 
   db.prepare('DELETE FROM farm_members WHERE user_id = ?').run(id);
   db.prepare('DELETE FROM users WHERE id = ?').run(id);
@@ -4805,13 +4896,16 @@ app.get('/api/pesticide-stock', authMiddleware, (req, res) => {
 });
 
 // עדכונים אחרונים לדשבורד — ראה recentUpdates.js
-const { getRecentUpdates } = require('./recentUpdates');
+const { getRecentUpdates, RECENT_TYPES } = require('./recentUpdates');
 app.get('/api/recent-updates', authMiddleware, (req, res) => {
   const user = getUser(req.user.id);
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
   const farmId = req.query.farm_id || user.current_farm_id;
   if (!farmId || !user.farm_ids.includes(farmId)) return res.status(403).json({ error: 'אין גישה למשק' });
-  const types = req.query.types ? String(req.query.types).split(',').map(t => t.trim()).filter(Boolean) : null;
+  let types = req.query.types ? String(req.query.types).split(',').map(t => t.trim()).filter(Boolean) : null;
+  const role = getFarmMember(farmId, user.id)?.role;
+  types = (types?.length ? types : RECENT_TYPES).filter(t => canReadEntity(user, role, t));
+  if (!types.length) return res.json({ items: [], next: null });
   res.json(getRecentUpdates(db, farmId, { limit: req.query.limit, before: req.query.before || null, types }));
 });
 
@@ -4881,9 +4975,9 @@ require('./customerPayments').registerCustomerPaymentRoutes(app, { db, getUser, 
 const { makeStateGuards, GuardError } = require('./stateGuards');
 const stateGuards = makeStateGuards({ procurement, NOW });
 const guardFail = (res, e) => { if (e instanceof GuardError) { res.status(e.status).json({ error: e.message }); return true; } throw e; };
-require('./mcp')(app, { stateGuards, farmTrialExpired, db, listEntities, formatEntity, getUser, getFarmMember, authMiddleware, uuidv4, NOW, syncSeedingDates, computePesticideStock, upsertPesticidePrice, procurement, UPLOADS_DIR, fileLinkSecret: TOKEN_ENC_KEY });
+require('./mcp')(app, { stateGuards, farmTrialExpired, db, listEntities, formatEntity, getUser, getFarmMember, authMiddleware, uuidv4, NOW, syncSeedingDates, computePesticideStock, upsertPesticidePrice, procurement, UPLOADS_DIR, fileLinkSecret: TOKEN_ENC_KEY, canReadEntity });
 // Invoice Maven integration (per-farm): settings, customer/supplier pull, item push, documents from weighing certificates
-require('./maven').registerMavenRoutes(app, { db, getUser, authMiddleware, getFarmMember, encryptSecret, decryptSecret, httpsRequest, NOW, uuidv4, UPLOADS_DIR, invoiceFileToPdf });
+require('./maven').registerMavenRoutes(app, { db, getUser, authMiddleware, getFarmMember, encryptSecret, decryptSecret, httpsRequest, NOW, uuidv4, UPLOADS_DIR, invoiceFileToPdf, fileAuth });
 // Leases (שכירויות): payment schedules, meter readings → charges, mark paid, summary, daily reminders
 require('./leases').registerLeaseRoutes(app, { db, getUser, authMiddleware, getFarmMember, NOW, uuidv4, attnNow, encryptSecret, decryptSecret, httpsRequest, makeMavenCore: require('./maven').makeMavenCore });
 // תיק עובד: תלושי שכר / חוזה / ביטוח רפואי + קישור חתימה ציבורי לעובד (/api/public/sign/:token)
@@ -5431,6 +5525,13 @@ function listEntities(user, entity, query) {
 
     rows = db.prepare(`SELECT * FROM entities WHERE ${where.join(' AND ')}`).all(...params);
   }
+  // ההרשאה זהה לכל הרשומות של אותו משק — נבדקת פעם אחת למשק
+  const readable = new Map();
+  rows = rows.filter((row) => {
+    const key = entity === 'farms' ? row.id : row.farm_id;
+    if (!readable.has(key)) readable.set(key, canReadRow(user, entity, row));
+    return readable.get(key);
+  });
 
   let result = rows.map(formatEntity);
 
@@ -5507,9 +5608,9 @@ app.post('/api/batch', authMiddleware, (req, res) => {
 // הרשאת קריאה לרשומה: משק — חבר בו; קטלוג חומרי הדברה המשותף (farm_id NULL) — כולם;
 // כל רשומה אחרת — רק אם היא שייכת למשק שהמשתמש חבר בו (רשומה ללא משק אינה נגישה)
 function canReadRow(user, entity, row) {
-  if (entity === 'farms') return user.farm_ids.includes(row.id);
-  if (!row.farm_id) return entity === 'pesticides';
-  return user.farm_ids.includes(row.farm_id);
+  const farmId = entity === 'farms' ? row.id : row.farm_id;
+  if (!farmId) return entity === 'pesticides' && canReadEntity(user, null, entity);
+  return user.farm_ids.includes(farmId) && canReadEntity(user, roleOf(farmId, user.id), entity);
 }
 
 app.get('/api/:entity/:id', authMiddleware, (req, res) => {
@@ -5752,6 +5853,7 @@ app.delete('/api/:entity/:id', authMiddleware, (req, res) => {
     } catch { /* חשבונית פגומה — המחיקה עצמה חשובה יותר */ }
   }
 
+  if (entity === 'farms') { deleteFarms([id]); return res.json({ success: true }); }
   db.prepare('DELETE FROM entities WHERE entity_type = ? AND id = ?').run(entity, id);
   if (entity === 'activities' || entity === 'harvests') {
     try { syncSeedingDates(JSON.parse(row.data || '{}').seeding_id); } catch { /* רשומה פגומה */ }

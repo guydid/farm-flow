@@ -9,18 +9,11 @@ import { useToast } from "@/components/ui/use-toast";
 import { Loader2, Upload, FileText, Camera } from "lucide-react";
 import { Vehicle } from '@/entities/all';
 import { getToken } from '@/api/localClient';
+import { fileHref } from '@/lib/fileUrl';
 import { format } from "date-fns";
 
 import { DateInput } from "@/components/ui/date-input";
 const BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001/api';
-
-// Append token to /uploads URLs so the server can authenticate static file requests
-function withToken(url) {
-    if (!url) return url;
-    const token = getToken();
-    if (!token || !url.startsWith('/uploads')) return url;
-    return `${url}?token=${encodeURIComponent(token)}`;
-}
 
 async function uploadFile(file) {
   const fd = new FormData();
@@ -332,7 +325,7 @@ export default function VehicleForm({ vehicle, currentFarm, onSuccess, onCancel 
 
                         {licenseImageUrl && (
                             <a
-                                href={withToken(licenseImageUrl)}
+                                href={fileHref(licenseImageUrl)}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="text-sm text-blue-600 hover:text-blue-800 flex items-center gap-1"
@@ -376,7 +369,7 @@ export default function VehicleForm({ vehicle, currentFarm, onSuccess, onCancel 
                             <input id="policy-upload-compulsory" type="file" accept="image/*,application/pdf" className="hidden" onChange={handlePolicyUpload('insurance_compulsory')} disabled={processingPolicy === 'insurance_compulsory'} />
                             <p className="text-xs text-indigo-700">צלם/העלה את פוליסת החובה — חברת הביטוח, מס' פוליסה, תאריכים ועלות יחולצו אוטומטית.</p>
                             {formData.insurance_compulsory?.policy_url && (
-                                <a href={withToken(formData.insurance_compulsory.policy_url)} target="_blank" rel="noopener noreferrer" className="text-sm text-indigo-600 hover:underline inline-flex items-center gap-1">
+                                <a href={fileHref(formData.insurance_compulsory.policy_url)} target="_blank" rel="noopener noreferrer" className="text-sm text-indigo-600 hover:underline inline-flex items-center gap-1">
                                     <FileText className="w-3.5 h-3.5" /> צפה בפוליסה שהועלתה
                                 </a>
                             )}
@@ -404,7 +397,7 @@ export default function VehicleForm({ vehicle, currentFarm, onSuccess, onCancel 
                             <input id="policy-upload" type="file" accept="image/*,application/pdf" className="hidden" onChange={handlePolicyUpload('insurance_info')} disabled={processingPolicy === 'insurance_info'} />
                             <p className="text-xs text-indigo-700">צלם/העלה את הפוליסה — חברת הביטוח, מס' פוליסה, תאריכים ועלות יחולצו אוטומטית.</p>
                             {formData.insurance_info?.policy_url && (
-                                <a href={withToken(formData.insurance_info.policy_url)} target="_blank" rel="noopener noreferrer" className="text-sm text-indigo-600 hover:underline inline-flex items-center gap-1">
+                                <a href={fileHref(formData.insurance_info.policy_url)} target="_blank" rel="noopener noreferrer" className="text-sm text-indigo-600 hover:underline inline-flex items-center gap-1">
                                     <FileText className="w-3.5 h-3.5" /> צפה בפוליסה שהועלתה
                                 </a>
                             )}

@@ -14,6 +14,7 @@ function registerLeaseRoutes(app, deps) {
     const farmId = req.query.farm_id || req.body?.farm_id || user?.current_farm_id;
     if (!user || !farmId) { res.status(400).json({ error: 'No farm selected' }); return null; }
     if (!user.is_admin && !user.farm_ids.includes(farmId)) { res.status(403).json({ error: 'Forbidden' }); return null; }
+    if (!user.is_admin && roleOf(farmId, user.id) === 'viewer') { res.status(403).json({ error: 'אין הרשאה לצפות בשכירויות' }); return null; }
     if (write && !user.is_admin && !['owner', 'manager', 'worker'].includes(roleOf(farmId, user.id))) { res.status(403).json({ error: 'אין הרשאת כתיבה' }); return null; }
     return { user, farmId, by: user.full_name || user.email };
   };

@@ -10,19 +10,12 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useToast } from "@/components/ui/use-toast";
 import { Loader2, Upload, Camera, FileText, User as UserIcon, ImagePlus, Paperclip } from "lucide-react";
 import { getToken } from '@/api/localClient';
+import { fileHref } from '@/lib/fileUrl';
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import EntitySelect from "@/components/common/EntitySelect";
 
 import { DateInput } from "@/components/ui/date-input";
 const BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001/api';
-
-// Append token to /uploads URLs so the server can authenticate static file requests
-function withToken(url) {
-    if (!url) return url;
-    const token = getToken();
-    if (!token || !url.startsWith('/uploads')) return url;
-    return `${url}?token=${encodeURIComponent(token)}`;
-}
 
 async function uploadFile(file) {
   const formData = new FormData();
@@ -324,7 +317,7 @@ export default function EmployeeForm({ employee, currentFarm, manpowerCompanies,
                         {/* תצוגת תמונה נוכחית */}
                         {extractedPhotoUrl && (
                             <Avatar className="h-24 w-24 border-2 border-blue-300">
-                                <AvatarImage src={withToken(extractedPhotoUrl)} alt="תמונת פרופיל" />
+                                <AvatarImage src={fileHref(extractedPhotoUrl)} alt="תמונת פרופיל" />
                                 <AvatarFallback className="text-2xl">{getInitials()}</AvatarFallback>
                             </Avatar>
                         )}
@@ -379,7 +372,7 @@ export default function EmployeeForm({ employee, currentFarm, manpowerCompanies,
 
                             {passportImageUrl && (
                                 <a
-                                    href={withToken(passportImageUrl)}
+                                    href={fileHref(passportImageUrl)}
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     className="text-sm text-blue-600 hover:text-blue-800 flex items-center gap-1"
@@ -567,7 +560,7 @@ export default function EmployeeForm({ employee, currentFarm, manpowerCompanies,
                                     {formData.insurance_details?.policy_url ? 'החלף' : 'העלה מסמך'}
                                 </Button>
                                 {formData.insurance_details?.policy_url && (
-                                    <a href={withToken(formData.insurance_details.policy_url)} target="_blank" rel="noopener noreferrer"
+                                    <a href={fileHref(formData.insurance_details.policy_url)} target="_blank" rel="noopener noreferrer"
                                         className="text-sm text-blue-600 hover:text-blue-800 flex items-center gap-1">
                                         <FileText className="w-3.5 h-3.5" />צפה
                                     </a>
@@ -601,7 +594,7 @@ export default function EmployeeForm({ employee, currentFarm, manpowerCompanies,
                                     {formData.insurance_details?.health_fund_url ? 'החלף' : 'העלה מסמך'}
                                 </Button>
                                 {formData.insurance_details?.health_fund_url && (
-                                    <a href={withToken(formData.insurance_details.health_fund_url)} target="_blank" rel="noopener noreferrer"
+                                    <a href={fileHref(formData.insurance_details.health_fund_url)} target="_blank" rel="noopener noreferrer"
                                         className="text-sm text-blue-600 hover:text-blue-800 flex items-center gap-1">
                                         <FileText className="w-3.5 h-3.5" />צפה
                                     </a>
@@ -680,7 +673,7 @@ export default function EmployeeForm({ employee, currentFarm, manpowerCompanies,
                             {formData.contract_url ? 'החלף' : 'בחר קובץ'}
                         </Button>
                         {formData.contract_url && (
-                            <a href={withToken(formData.contract_url)} target="_blank" rel="noopener noreferrer"
+                            <a href={fileHref(formData.contract_url)} target="_blank" rel="noopener noreferrer"
                                 className="text-sm text-blue-600 hover:text-blue-800 flex items-center gap-1">
                                 <FileText className="w-4 h-4" />
                                 צפה בחוזה

@@ -42,7 +42,7 @@ export const todayIso = () => new Date().toISOString().slice(0, 10);
 export const addDays = (iso, n) => new Date(Date.parse(iso) + n * 86400000).toISOString().slice(0, 10);
 export const daysUntil = (iso) => Math.round((Date.parse(String(iso).slice(0, 10)) - Date.parse(todayIso())) / 86400000);
 // קובץ שהועלה דרך /api/upload נגיש רק עם טוקן
-export const fileHref = (url) => (url ? `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(getToken() || "")}` : null);
+export { fileHref } from "@/lib/fileUrl";
 export const isImage = (url) => /\.(jpe?g|png|gif|webp|heic|heif)(\?|$)/i.test(String(url || ""));
 export const partyOf = (rec) => rec?.counterparty_name || "—";
 export const lineTotal = (it) => (Number(it?.quantity) || 0) * (Number(it?.unit_price) || 0);

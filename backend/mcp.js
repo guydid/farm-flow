@@ -114,7 +114,7 @@ const KNOWN_FIELDS = {
 };
 const MAX_STRING = 2000; // long strings (base64 images, OCR text) are truncated in output
 
-module.exports = function mountMcp(app, { stateGuards, farmTrialExpired, db, listEntities, formatEntity, getUser, getFarmMember, authMiddleware, uuidv4, NOW, syncSeedingDates, computePesticideStock, upsertPesticidePrice, procurement, UPLOADS_DIR, fileLinkSecret }) {
+module.exports = function mountMcp(app, { stateGuards, farmTrialExpired, db, listEntities, formatEntity, getUser, getFarmMember, authMiddleware, uuidv4, NOW, syncSeedingDates, computePesticideStock, upsertPesticidePrice, procurement, UPLOADS_DIR, fileLinkSecret, canReadEntity }) {
   const hr = hrDocs.makeHrCore({ db, NOW, uuidv4 });
   const linkSecret = fileLinkSecret || crypto.randomBytes(32); // בלי סוד קבוע — קישורים תקפים עד הריסטרט
   const FILE_LINK_TTL = 3600; // שנ' — קישור הורדה חתום ב-get_record
@@ -848,7 +848,7 @@ module.exports = function mountMcp(app, { stateGuards, farmTrialExpired, db, lis
     const allowed = entity === 'farms' ? row.id === ctx.farmId
       : entity === 'pesticides' ? (row.farm_id === null || row.farm_id === ctx.farmId)
       : row.farm_id === ctx.farmId;
-    if (!allowed) throw new Error(`Not found: ${entity}/${id}`);
+    if (!allowed || !canReadEntity(ctx.user, ctx.role, entity)) throw new Error(`Not found: ${entity}/${id}`);
     return row;
   }
 

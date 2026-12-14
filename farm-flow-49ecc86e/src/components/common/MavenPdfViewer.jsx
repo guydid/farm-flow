@@ -4,14 +4,13 @@ import { Button } from "@/components/ui/button";
 import { Download, ExternalLink, FileText, Share2, Loader2, MessageCircle, Mail, Link2, Check } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useToast } from "@/components/ui/use-toast";
-import { getToken } from "@/api/localClient";
 
 const BASE_URL = import.meta.env.VITE_API_URL || "/api";
 
 /** כתובת להצגת PDF של Maven דרך השרת שלנו (אותו origin → ניתן להטמעה ב-iframe). */
 export function mavenPdfUrl(url, { farmId, name, download = false } = {}) {
   if (!url) return null;
-  const qs = new URLSearchParams({ url, token: getToken() || "" });
+  const qs = new URLSearchParams({ url });
   if (farmId) qs.set("farm_id", farmId);
   if (name) qs.set("name", name);
   if (download) qs.set("download", "1");
@@ -36,7 +35,7 @@ export default function MavenPdfViewer({ doc, open, onOpenChange, farmId, title 
 
   // ── שיתוף ──
   // בטלפון: שיתוף הקובץ עצמו (WhatsApp, מייל, Drive...) דרך Web Share API.
-  // במחשב / דפדפן ללא תמיכה: שיתוף הקישור הציבורי שהחזיר Maven (לא הקישור הפנימי שלנו, שמכיל טוקן).
+  // במחשב / דפדפן ללא תמיכה: שיתוף הקישור הציבורי שהחזיר Maven (לא הקישור הפנימי שלנו, שדורש התחברות).
   const { toast } = useToast();
   const [sharing, setSharing] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -46,7 +45,7 @@ export default function MavenPdfViewer({ doc, open, onOpenChange, farmId, title 
     if (!viewUrl) return;
     setSharing(true);
     try {
-      const res = await fetch(viewUrl);
+      const res = await fetch(viewUrl, { credentials: "include" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const blob = await res.blob();
       const file = new File([blob], `${baseName}.pdf`, { type: "application/pdf" });

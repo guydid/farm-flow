@@ -28,11 +28,18 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: farm-flow-49ecc86e/package-lock.json
+          cache-dependency-path: |
+            farm-flow-49ecc86e/package-lock.json
+            backend/package-lock.json
 
-      # בדיקות שרת ללא תלויות (node:sqlite המובנה) — פריסה נעצרת אם הן נכשלות
+      # access.test.js מריץ את השרת עצמו, ולכן צריך את התלויות (בלי בנייה נטיבית — SQLite המובנה)
+      - name: Backend test dependencies
+        working-directory: backend
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      # בדיקות שרת (node:sqlite המובנה) — פריסה נעצרת אם הן נכשלות
       - name: Backend tests
-        run: node --test backend/procurement.test.js backend/maven.test.js backend/hrDocs.test.js backend/stateGuards.test.js backend/customerPayments.test.js
+        run: node --test backend/procurement.test.js backend/maven.test.js backend/hrDocs.test.js backend/stateGuards.test.js backend/customerPayments.test.js backend/access.test.js
 
       - name: Build frontend
         working-directory: farm-flow-49ecc86e
