@@ -26,7 +26,8 @@ export async function apiFetch(url, options = {}) {
     headers['Authorization'] = `Bearer ${token}`;
   }
 
-  const res = await fetch(url, { ...options, headers });
+  // include: כדי שעוגיית הקבצים תישמר גם כשה-API ב-origin אחר (פיתוח)
+  const res = await fetch(url, { credentials: 'include', ...options, headers });
 
   if (res.status === 401) {
     const err = await res.json().catch(() => ({}));
@@ -123,7 +124,10 @@ export const localAuth = {
     apiFetch(`${BASE_URL}/auth/config`).catch(() => ({ registration: true, google: false, email: false })),
   logout: () => {
     clearToken();
-    window.location.href = '/login';
+    // מנקה גם את עוגיית הקבצים; עוברים למסך ההתחברות גם אם הבקשה נכשלה
+    fetch(`${BASE_URL}/auth/logout`, { method: 'POST', credentials: 'include', keepalive: true })
+      .catch(() => {})
+      .finally(() => { window.location.href = '/login'; });
   },
   redirectToLogin: () => {
     window.location.href = '/login';

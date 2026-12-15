@@ -4,6 +4,7 @@ import { Invoice, Supplier, User } from '@/entities/all';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { createPageUrl } from '@/utils';
 import { getToken } from '@/api/localClient';
+import { fileHref } from '@/lib/fileUrl';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -32,15 +33,6 @@ const STATUS_OPTIONS = [
   { value: 'rejected', label: 'נדחה' },
   { value: 'sent', label: 'נשלח לחשבונות' },
 ];
-
-function fileUrlWithToken(url) {
-  if (!url) return null;
-  try {
-    const u = new URL(url, window.location.origin);
-    u.searchParams.set('token', getToken() || '');
-    return u.toString();
-  } catch { return url; }
-}
 
 export default function InvoiceDetail() {
   const location = useLocation();
@@ -270,8 +262,8 @@ export default function InvoiceDetail() {
 
   // עדיפות לשם הקובץ מול השרת הנוכחי — file_url שנשמר עם דומיין ישן (לפני ההגירה) לא יישבר
   const previewUrl = invoice.file_name
-    ? `${BASE_URL.replace(/\/api$/, '')}/uploads/${encodeURIComponent(invoice.file_name)}?token=${encodeURIComponent(getToken() || '')}`
-    : fileUrlWithToken(invoice.file_url);
+    ? `${BASE_URL.replace(/\/api$/, '')}/uploads/${encodeURIComponent(invoice.file_name)}`
+    : fileHref(invoice.file_url);
   const isPdf = /\.pdf$/i.test(invoice.file_name || String(invoice.file_url || '').split('?')[0]);
 
   return (
@@ -297,7 +289,7 @@ export default function InvoiceDetail() {
                   <Undo2 className="w-3 h-3" /> בטל סימון
                 </button>
                 {invoice.pdf_url && (
-                  <a href={fileUrlWithToken(invoice.pdf_url)} target="_blank" rel="noopener noreferrer"
+                  <a href={fileHref(invoice.pdf_url)} target="_blank" rel="noopener noreferrer"
                      className="text-xs text-indigo-600 hover:underline flex items-center gap-1">
                     <FileText className="w-3 h-3" /> עותק ה-PDF שנשלח
                   </a>

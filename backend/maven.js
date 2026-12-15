@@ -711,8 +711,7 @@ function registerMavenRoutes(app, deps) {
 
   // PDF של מסמך שהופק ב-Maven, מוגש דרך השרת שלנו: מאפשר הצגה בתוך המערכת (iframe באותו origin),
   // הורדה בשם קריא, ובלי לחשוף את הקישור המקורי. מותר רק לקישורים של Maven (לא proxy כללי).
-  const tokenFromQuery = (req, _res, next) => { if (!req.headers.authorization && req.query.token) req.headers.authorization = `Bearer ${req.query.token}`; next(); };
-  app.get('/api/integrations/maven/pdf', tokenFromQuery, authMiddleware, async (req, res) => {
+  app.get('/api/integrations/maven/pdf', deps.fileAuth, authMiddleware, async (req, res) => {
     const ctx = farmOf(req, res); if (!ctx) return;
     let u; try { u = new URL(String(req.query.url || '')); } catch { return res.status(400).json({ error: 'קישור לא תקין' }); }
     const hostOk = u.hostname === MAVEN_HOST || u.hostname.endsWith('.invoice-maven.co.il');

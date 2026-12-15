@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { useToast } from "@/components/ui/use-toast";
 import { UploadFile } from "@/integrations/Core";
 import { apiFetch, BASE_URL, getToken } from "@/api/localClient";
+import { fileHref } from "@/lib/fileUrl";
 import { Loader2, Upload, Camera, FileText, Trash2, PenLine, CheckCircle2, Clock, Copy, Share2, Download, XCircle, FolderOpen } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Employee } from "@/entities/all";
@@ -25,7 +26,6 @@ const catOf = (k) => CATS.find(c => c.key === k) || CATS[3];
 const MONTHS = ["ינואר", "פברואר", "מרץ", "אפריל", "מאי", "יוני", "יולי", "אוגוסט", "ספטמבר", "אוקטובר", "נובמבר", "דצמבר"];
 const fmtPeriod = (p) => (p ? `${MONTHS[parseInt(p.slice(5, 7), 10) - 1] || ""} ${p.slice(0, 4)}` : "");
 const fmtDate = (iso) => (iso ? new Date(iso).toLocaleDateString("he-IL", { day: "2-digit", month: "2-digit", year: "numeric" }) : "");
-const withToken = (url) => (url ? `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(getToken() || "")}` : null);
 const prevMonth = () => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); return d.toISOString().slice(0, 7); };
 const fmtDay = (iso) => (iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : "");
 const money = (n) => (n == null ? "" : `₪${Number(n).toLocaleString("he-IL")}`);
@@ -240,7 +240,7 @@ export default function EmployeeFiles({ employee }) {
                   <FileText className="w-5 h-5 text-gray-500 shrink-0 mt-0.5" aria-hidden="true" />
                   <div className="min-w-0">
                     {doc.file_url ? (
-                      <a href={withToken(doc.file_url)} target="_blank" rel="noopener noreferrer" className="font-medium text-blue-700 hover:underline break-words">
+                      <a href={fileHref(doc.file_url)} target="_blank" rel="noopener noreferrer" className="font-medium text-blue-700 hover:underline break-words">
                         {doc.category === "payslip" ? `תלוש ${fmtPeriod(doc.period)}` : doc.title}
                       </a>
                     ) : <span className="font-medium break-words">{doc.title}</span>}
@@ -257,7 +257,7 @@ export default function EmployeeFiles({ employee }) {
                       <div className="flex flex-wrap items-center gap-2 mt-1.5 text-xs">
                         <Clock className="w-3.5 h-3.5 text-gray-500" aria-hidden="true" />
                         {doc.timesheet?.file_url ? (<>
-                          <a href={withToken(doc.timesheet.file_url)} target="_blank" rel="noopener noreferrer" className="text-blue-700 hover:underline">דף שעות</a>
+                          <a href={fileHref(doc.timesheet.file_url)} target="_blank" rel="noopener noreferrer" className="text-blue-700 hover:underline">דף שעות</a>
                           {doc.timesheet.signed_at ? <span className="text-green-700">נחתם עם התלוש</span> : doc.sign_status !== "signed" && (<>
                             <button type="button" className="text-gray-600 underline disabled:opacity-50" disabled={busyId === `ts_${doc.id}`} onClick={() => { setTsDoc(doc); tsFileRef.current?.click(); }}>החלף</button>
                             <button type="button" className="text-red-600 underline" onClick={() => removeTimesheet(doc)}>הסר</button>
@@ -276,7 +276,7 @@ export default function EmployeeFiles({ employee }) {
                 </div>
                 <div className="flex flex-wrap gap-1 shrink-0">
                   {!doc.file_url ? null : doc.sign_status === "signed" ? (
-                    <a href={withToken(doc.signed_file_url)} target="_blank" rel="noopener noreferrer">
+                    <a href={fileHref(doc.signed_file_url)} target="_blank" rel="noopener noreferrer">
                       <Button variant="outline" size="sm" className="text-green-700 border-green-200"><Download className="w-4 h-4 ml-1" aria-hidden="true" />עותק חתום</Button>
                     </a>
                   ) : (

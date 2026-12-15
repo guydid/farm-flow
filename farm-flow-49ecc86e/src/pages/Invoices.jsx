@@ -249,9 +249,9 @@ export default function Invoices({ embedded = false }) {
 
   // הממוזערת מיוצרת ונשמרת במטמון בשרת; PDF מרונדר לעמוד 1. w=400 לרשת, w=1200 לתצוגה מוגדלת.
   const thumbUrl = (inv, w = 400) =>
-    inv.file_name ? `${BASE_URL}/files/thumb/${encodeURIComponent(inv.file_name)}?w=${w}&token=${getToken()}` : null;
+    inv.file_name ? `${BASE_URL}/files/thumb/${encodeURIComponent(inv.file_name)}?w=${w}` : null;
   const fileUrl = (inv) =>
-    inv.file_name ? `${BASE_URL.replace(/\/api$/, '')}/uploads/${encodeURIComponent(inv.file_name)}?token=${getToken()}` : null;
+    inv.file_name ? `${BASE_URL.replace(/\/api$/, '')}/uploads/${encodeURIComponent(inv.file_name)}` : null;
 
   // תמונות → מסך הסורק (יישור, מסננים, כמה עמודים); PDF → ישר לסריקה
   const handlePicked = (fileList) => {

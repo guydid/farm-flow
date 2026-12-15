@@ -8,11 +8,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Loader2, FileText, ExternalLink, CalendarPlus, Gauge, Check, Undo2, Plus, Pencil, Trash2, Phone } from "lucide-react";
 import { LeasePayment, MeterReading, LeaseInvoice } from "@/entities/all";
 import LeaseInvoices from "./LeaseInvoices";
-import { getToken } from "@/api/localClient";
+import { fileHref } from "@/lib/fileUrl";
 import { apiFetch, DIRECTIONS, ASSET_TYPES, FREQUENCIES, STATUSES, METHODS, METER_TYPES, KINDS, CREDIT_KINDS, PAYMENT_STATUS, money, fmtDate, todayIso, daysUntil } from "./leaseUtils";
 
 import { DateInput } from "@/components/ui/date-input";
-const contractHref = (url) => (url ? `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(getToken() || "")}` : null);
 
 export default function LeaseDetail({ open, onClose, lease, farmId, onEdit, onDelete, onChanged, canWrite }) {
   const [payments, setPayments] = useState([]);
@@ -109,7 +108,7 @@ export default function LeaseDetail({ open, onClose, lease, farmId, onEdit, onDe
           <div className="rounded-lg border p-3 text-sm space-y-1">
             <div className="text-gray-500 text-xs">חוזה</div>
             {lease.contract_url
-              ? <a href={contractHref(lease.contract_url)} target="_blank" rel="noreferrer" className="text-blue-600 inline-flex items-center gap-1"><FileText className="w-4 h-4" />{lease.contract_name || "פתח חוזה"}<ExternalLink className="w-3 h-3" /></a>
+              ? <a href={fileHref(lease.contract_url)} target="_blank" rel="noreferrer" className="text-blue-600 inline-flex items-center gap-1"><FileText className="w-4 h-4" />{lease.contract_name || "פתח חוזה"}<ExternalLink className="w-3 h-3" /></a>
               : <span className="text-gray-400">לא צורף</span>}
             <div className="text-xs text-gray-500">{METHODS[lease.payment_method] || ""}</div>
           </div>
