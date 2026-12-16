@@ -245,14 +245,28 @@ export default function SeedingsReports() {
 
   // ── סינון ──
   const filtered = useMemo(() => {
+    // סינון לפי זן: מזרע נכנס אם הזן משויך אליו, או אם נרשם בו קטיף מהזן
+    // (מזרעים ישנים שלא שויכו להם זנים, או זן ששמו שונה מאז השיוך)
+    const varietySet = new Set(filters.varieties);
+    const seedingsWithVarietyHarvest = new Set(
+      varietySet.size ? data.harvests.filter(h => h.variety && varietySet.has(h.variety)).map(h => h.seeding_id) : []
+    );
     const seedingOk = (s) => {
       if (!s) return false;
       if (!cropOk(s) || !statusOk(s) || !seedingInPlots(s)) return false;
       if (filters.seedingIds.length && !filters.seedingIds.includes(s.id)) return false;
-      if (filters.varieties.length && !(s.varieties || []).some(v => filters.varieties.includes(v?.name))) {
+      if (varietySet.size && !seedingsWithVarietyHarvest.has(s.id)
+          && !(s.varieties || []).some(v => varietySet.has(v?.name))) {
         return false;
       }
       return true;
+    };
+    // קטיף בלי זן נספר רק כשלמזרע יש בדיוק זן אחד והוא אחד מהנבחרים
+    const harvestVarietyOk = (h) => {
+      if (!varietySet.size) return true;
+      if (h.variety) return varietySet.has(h.variety);
+      const assigned = seedingById.get(h.seeding_id)?.varieties || [];
+      return assigned.length === 1 && varietySet.has(assigned[0]?.name);
     };
     const seedings = data.seedings.filter(seedingOk);
     const okIds = new Set(seedings.map(s => s.id));
@@ -273,7 +287,7 @@ export default function SeedingsReports() {
     const harvests = data.harvests
       .filter(h => eventOk(h)
         && (!filters.quality || h.quality === filters.quality)
-        && (!filters.varieties.length || !h.variety || filters.varieties.includes(h.variety)))
+        && harvestVarietyOk(h))
       .sort(byDate);
     const sprayings = data.sprayings.filter(eventOk).sort(byDate);
 
