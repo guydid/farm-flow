@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import BackButton from "@/components/common/BackButton";
-import { Invoice, Supplier, User } from '@/entities/all';
+import { Customer, Invoice, Supplier, User } from '@/entities/all';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { createPageUrl } from '@/utils';
 import { getToken } from '@/api/localClient';
@@ -14,13 +14,19 @@ import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import {
   Loader2, Save, Trash2, CheckCircle2, XCircle,
-  Mail, Upload, FileText, ExternalLink, Plus, X, Send, CheckSquare, Undo2, Receipt, FlaskConical, Sparkles
+  Mail, Upload, FileText, ExternalLink, Plus, X, Send, CheckSquare, Undo2, Receipt, FlaskConical, Sparkles, Ban, RotateCcw, Wallet
 } from 'lucide-react';
 import { reextractInvoice } from '@/api/invoiceReextract';
 import { getMavenConfig, uploadInvoiceToMaven, mavenExpenseLabel } from '@/api/mavenExpense';
 import { useToast } from '@/components/ui/use-toast';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import SupplierPicker from '@/components/invoices/SupplierPicker';
+import InvoicePaymentDialog from '@/components/invoices/InvoicePaymentDialog';
+import PaymentBadge from '@/components/invoices/PaymentBadge';
+import EntitySelect from '@/components/common/EntitySelect';
+import { METHOD_HE } from '@/components/weighing/CustomerPaymentDialog';
+import { deleteInvoicePayment, markNotInvoice, restoreInvoice } from '@/api/invoicePayments';
+import { INVOICE_TYPES, canPay, categoryOf, customerLabel, fmtMoney, matchCustomer, paymentInfo, sortCustomers } from '@/lib/supplierInvoices';
 
 import { DateInput } from "@/components/ui/date-input";
 const BASE_URL = import.meta.env.VITE_API_URL || '/api';
@@ -40,6 +46,9 @@ export default function InvoiceDetail() {
   const id = new URLSearchParams(location.search).get('id');
   const [invoice, setInvoice] = useState(null);
   const [suppliers, setSuppliers] = useState([]);
+  const [customers, setCustomers] = useState([]);
+  const [payOpen, setPayOpen] = useState(false);
+  const [busy, setBusy] = useState(false); // ביטול תשלום / ניפוי / שחזור
   const [form, setForm] = useState(null);
   const [items, setItems] = useState([]);
   const [saving, setSaving] = useState(false);
@@ -63,15 +72,18 @@ export default function InvoiceDetail() {
     setLoading(true);
     try {
       const user = await User.me();
-      const [inv, supList] = await Promise.all([
+      const [inv, supList, cusList] = await Promise.all([
         Invoice.get(id),
         Supplier.filter({ farm_id: user.current_farm_id }),
+        Customer.filter({ farm_id: user.current_farm_id }).catch(() => []),
       ]);
       setInvoice(inv);
       setSuppliers(supList || []);
+      setCustomers(sortCustomers(cusList));
       getMavenConfig(inv.farm_id || user.current_farm_id).then(setMavenCfg);
       setForm({
         supplier_id: inv.supplier_id || '',
+        customer_id: inv.customer_id || '',
         supplier_name: inv.supplier_name || '',
         invoice_number: inv.invoice_number || '',
         invoice_type: inv.invoice_type || '',
@@ -102,6 +114,8 @@ export default function InvoiceDetail() {
       await Invoice.update(id, {
         supplier_id: form.supplier_id || null,
         supplier_name: form.supplier_name.trim() || null,
+        customer_id: form.customer_id || null,
+        customer_name: form.customer_id ? (customers.find(c => c.id === form.customer_id)?.name || invoice.customer_name || null) : null,
         invoice_number: form.invoice_number.trim() || null,
         invoice_type: form.invoice_type || null,
         date: form.date || null,
@@ -250,6 +264,29 @@ export default function InvoiceDetail() {
     }
   };
 
+  // מעדכן רק את שדות התשלום — שינויים שלא נשמרו בטופס נשארים
+  const removePayment = async (p) => {
+    if (!window.confirm(`לבטל את התשלום על סך ${fmtMoney(p.amount, invoice.currency)}?`)) return;
+    setBusy(true);
+    try {
+      const { success: _success, ...fields } = await deleteInvoicePayment(id, p.id);
+      setInvoice(inv => ({ ...inv, ...fields }));
+      toast({ title: 'התשלום בוטל' });
+    } catch (e) { toast({ title: 'הביטול נכשל', description: e.message, variant: 'destructive' }); }
+    finally { setBusy(false); }
+  };
+  const toggleExcluded = async () => {
+    setBusy(true);
+    try {
+      await (invoice.not_invoice ? restoreInvoice(id) : markNotInvoice(id));
+      setInvoice(inv => ({ ...inv, not_invoice: !inv.not_invoice }));
+      toast({ title: invoice.not_invoice ? 'המסמך שוחזר' : 'המסמך הועבר ל"נופו"' });
+    } catch (e) { toast({ title: 'הפעולה נכשלה', description: e.message, variant: 'destructive' }); }
+    finally { setBusy(false); }
+  };
+
+  const payDialogInvoices = useMemo(() => (invoice ? [invoice] : []), [invoice]);
+
   const setItem = (i, key, val) => {
     setItems(arr => arr.map((it, idx) => idx === i ? { ...it, [key]: val } : it));
   };
@@ -259,6 +296,10 @@ export default function InvoiceDetail() {
   if (loading || !invoice) {
     return <div className="flex items-center justify-center h-64"><Loader2 className="w-6 h-6 animate-spin text-indigo-600" /></div>;
   }
+
+  const pay = paymentInfo(invoice);
+  const payments = Array.isArray(invoice.payments) ? invoice.payments : [];
+  const suggested = form.customer_id ? null : matchCustomer({ ...invoice, supplier_name: form.supplier_name }, suppliers.find(s => s.id === form.supplier_id), customers);
 
   // עדיפות לשם הקובץ מול השרת הנוכחי — file_url שנשמר עם דומיין ישן (לפני ההגירה) לא יישבר
   const previewUrl = invoice.file_name
@@ -305,10 +346,54 @@ export default function InvoiceDetail() {
               </div>
             )}
           </div>
-          <Button variant="outline" onClick={remove} className="text-red-600 border-red-200 hover:bg-red-50">
+          {!invoice.not_invoice && (
+            <Button variant="outline" onClick={toggleExcluded} disabled={busy} title="המסמך אינו חשבונית: העבר לנופו">
+              <Ban className="w-4 h-4 sm:ml-1" /><span className="sr-only sm:not-sr-only">לא חשבונית</span>
+            </Button>
+          )}
+          <Button variant="outline" onClick={remove} aria-label="מחק לצמיתות" className="text-red-600 border-red-200 hover:bg-red-50">
             <Trash2 className="w-4 h-4" />
           </Button>
         </div>
+
+        {invoice.not_invoice && (
+          <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+            <span className="flex-1 min-w-[12rem]">המסמך סומן כלא-חשבונית ולא נספר בסכומים.</span>
+            <Button size="sm" variant="outline" onClick={toggleExcluded} disabled={busy} className="h-10 sm:h-8"><RotateCcw className="w-4 h-4 ml-1" /> שחזר</Button>
+          </div>
+        )}
+        {categoryOf(invoice) === 'other' && (
+          <p className="mb-4 rounded-xl border bg-white p-3 text-sm text-gray-600">סוג המסמך אינו חשבונית, ולכן הוא מופיע תחת &quot;לא חשבוניות&quot; ולא נספר בסכומים. אם זו חשבונית, שנה את ה&quot;סוג&quot; ושמור.</p>
+        )}
+
+        {!invoice.not_invoice && (
+          <Card className="mb-4"><CardContent className="p-3 sm:p-4">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+              <span className="font-semibold text-sm">תשלום</span>
+              <PaymentBadge invoice={invoice} />
+              {pay.total === null
+                ? <span className="text-sm text-gray-500">מלא סה&quot;כ ושמור כדי לרשום תשלום</span>
+                : <span className="text-sm text-gray-700">שולם {fmtMoney(pay.paid, invoice.currency)} מתוך {fmtMoney(pay.total, invoice.currency)}{pay.balance > 0 && <> · <strong>יתרה {fmtMoney(pay.balance, invoice.currency)}</strong></>}</span>}
+              <span className="flex-1" />
+              {canPay(invoice) && <Button onClick={() => setPayOpen(true)} className="h-11 sm:h-9 w-full sm:w-auto"><Wallet className="w-4 h-4 ml-1" /> רישום תשלום</Button>}
+            </div>
+            {payments.length > 0 && (
+              <ul className="mt-3 divide-y border-t text-sm">
+                {payments.map(p => (
+                  <li key={p.id} className="flex items-center gap-3 py-1">
+                    <span className="flex-1 min-w-0 break-words">
+                      <strong>{fmtMoney(p.amount, invoice.currency)}</strong>
+                      <span className="text-gray-500"> · {String(p.date || '').split('-').reverse().join('/')} · {METHOD_HE[p.method] || 'אחר'}{p.reference ? ` · אסמכתא ${p.reference}` : ''}{p.notes ? ` · ${p.notes}` : ''}</span>
+                    </span>
+                    <Button variant="ghost" size="icon" disabled={busy} onClick={() => removePayment(p)} aria-label="בטל תשלום" className="h-10 w-10 text-gray-400 hover:text-red-600"><Trash2 className="w-4 h-4" /></Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </CardContent></Card>
+        )}
+        <InvoicePaymentDialog invoices={payOpen ? payDialogInvoices : []} open={payOpen} onOpenChange={setPayOpen}
+          onSaved={(r) => { const u = r.updated.find(x => x.id === id); if (u) setInvoice(inv => ({ ...inv, ...u })); }} />
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {/* Original file preview */}
@@ -389,6 +474,16 @@ export default function InvoiceDetail() {
                   }}
                 />
               </div>
+              <div>
+                <Label className="text-xs" htmlFor="inv-customer">שיוך ללקוח Maven (אופציונלי)</Label>
+                <EntitySelect id="inv-customer" options={customers} value={form.customer_id} getLabel={customerLabel} noneLabel="ללא שיוך" searchable
+                  onValueChange={v => setForm(f => ({ ...f, customer_id: v || '' }))} />
+                {suggested && (
+                  <button type="button" onClick={() => setForm(f => ({ ...f, customer_id: suggested.id }))} className="mt-1 min-h-[36px] text-xs text-violet-700 hover:underline inline-flex items-center gap-1">
+                    <Sparkles className="w-3 h-3" /> הספק רשום גם כלקוח: שייך ל{suggested.name}
+                  </button>
+                )}
+              </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <Label className="text-xs">מספר חשבונית</Label>
@@ -399,12 +494,7 @@ export default function InvoiceDetail() {
                   <Select value={form.invoice_type || ''} onValueChange={v => setForm({ ...form, invoice_type: v })}>
                     <SelectTrigger><SelectValue placeholder="—" /></SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="tax_invoice">חשבונית מס</SelectItem>
-                      <SelectItem value="deal_invoice">חשבונית עסקה</SelectItem>
-                      <SelectItem value="receipt">קבלה</SelectItem>
-                      <SelectItem value="credit">זיכוי</SelectItem>
-                      <SelectItem value="delivery_note">תעודת משלוח</SelectItem>
-                      <SelectItem value="other">אחר</SelectItem>
+                      {INVOICE_TYPES.map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}
                     </SelectContent>
                   </Select>
                 </div>

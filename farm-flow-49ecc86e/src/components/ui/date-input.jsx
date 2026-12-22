@@ -110,7 +110,7 @@ const DateInput = React.forwardRef(function DateInput(
         onChange={handleText}
         onBlur={handleBlur}
         onKeyDown={(e) => { if (e.key === "ArrowDown" && !open) { e.preventDefault(); setOpen(true); } }}
-        className="flex h-10 md:h-9 w-full rounded-md border border-input bg-transparent ps-3 pe-9 py-1 text-base md:text-sm shadow-sm tabular-nums placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 text-left"
+        className="flex h-10 md:h-9 w-full rounded-md border border-input bg-transparent pl-9 pr-3 py-1 text-base md:text-sm shadow-sm tabular-nums placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 text-left"
         {...rest}
       />
       <Popover open={open} onOpenChange={setOpen}>

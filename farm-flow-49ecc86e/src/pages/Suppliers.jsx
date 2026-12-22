@@ -36,7 +36,7 @@ export default function Suppliers() {
       setSuppliers(Array.isArray(list) ? list : []);
       const counts = {};
       (invoices || []).forEach(inv => {
-        if (inv.supplier_id) counts[inv.supplier_id] = (counts[inv.supplier_id] || 0) + 1;
+        if (inv.supplier_id && !inv.not_invoice) counts[inv.supplier_id] = (counts[inv.supplier_id] || 0) + 1;
       });
       setInvoiceCounts(counts);
     } catch (e) {

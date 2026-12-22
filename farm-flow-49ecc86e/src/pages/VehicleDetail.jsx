@@ -82,7 +82,7 @@ export default function VehicleDetail() {
             ]);
             setVehicle(vehicleData);
             setTreatments(Array.isArray(treatmentsData) ? treatmentsData : []);
-            setInvoices(Array.isArray(invoicesData) ? invoicesData : []);
+            setInvoices((Array.isArray(invoicesData) ? invoicesData : []).filter(inv => !inv.not_invoice));
         } catch (error) {
             console.error("Error loading vehicle details:", error);
             toast({ title: "שגיאה", description: "טעינת פרטי הרכב נכשלה.", variant: "destructive" });
