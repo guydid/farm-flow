@@ -148,13 +148,17 @@ function DayGroups({ groups }) {
   });
 }
 
-export default function CustomerOpenReportLayout({ customer, groups, productGroups, totals, farmName, mode = 'product', title = 'דוח תעודות פתוחות', certsNoun = 'תעודות פתוחות', showStatus = false }) {
+export default function CustomerOpenReportLayout({ customer, groups, productGroups, totals, farmName, mode = 'product', title = 'דוח תעודות פתוחות', certsNoun = 'תעודות פתוחות', showStatus = false, range }) {
   if (!customer || !groups) return null;
   const byProduct = mode === 'product';
   const resolvedProductGroups = byProduct
     ? (productGroups || groupEntriesByProduct(groups.flatMap(g => g.entries)))
     : null;
   const dateRange = (() => {
+    // סינון תאריכים שנבחר מוצג כפי שנבחר; בלי סינון — לפי תאריכי התעודות בפועל
+    if (range?.from && range?.to) return range.from === range.to ? fmtDate(range.from) : `${fmtDate(range.from)} – ${fmtDate(range.to)}`;
+    if (range?.from) return `מתאריך ${fmtDate(range.from)}`;
+    if (range?.to) return `עד ${fmtDate(range.to)}`;
     const dates = groups.map(g => g.date).filter(d => d && d !== 'ללא תאריך').sort();
     if (dates.length === 0) return null;
     const from = fmtDate(dates[0]);
