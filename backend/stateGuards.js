@@ -26,6 +26,21 @@ function derivePayments(d) {
   return d;
 }
 
+// אותו עיקרון לחשבוניות ספקים. סכום שלילי (זיכוי) נמדד בערך מוחלט; בלי סכום אין יתרה (null).
+function deriveInvoicePayments(d) {
+  const payments = (Array.isArray(d.payments) ? d.payments : [])
+    .filter(p => p && typeof p === 'object' && round2(p.amount) !== 0)
+    .map(p => ({ ...p, amount: round2(p.amount) }));
+  const hasTotal = d.total !== null && d.total !== undefined && d.total !== '' && Number.isFinite(Number(d.total));
+  const paid = round2(payments.reduce((s, p) => s + p.amount, 0));
+  const balance = hasTotal ? round2(Math.abs(round2(d.total)) - paid) : null;
+  d.payments = payments;
+  d.paid_amount = paid;
+  d.balance_due = balance;
+  d.payment_status = paid <= 0 ? 'unpaid' : balance === null || balance > 0.009 ? 'partial' : 'paid';
+  return d;
+}
+
 const CUSTOMER_PAYMENT_LOCKED = 'תשלום לקוח נרשם ומבוטל רק דרך "תשלום לקוח" בתעודות השקילה';
 
 function makeStateGuards({ procurement, NOW }) {
@@ -35,6 +50,8 @@ function makeStateGuards({ procurement, NOW }) {
   const LP_MANAGED = ['paid_date', 'paid_amount', 'paid_by', 'invoice_id', 'invoice_no', 'meter_reading_id'];
   const LP_FREE = new Set(['due', 'overdue', 'cancelled']);
   const SENT_FIELDS = ['sent_to_bookkeeper_at', 'sent_to', 'sent_via', 'sent_manually', 'sent_marked_by'];
+  // נכתבים רק דרך supplierInvoices.js (תשלומים) ו-/not-invoice, /restore-invoice (ניפוי)
+  const INVOICE_MANAGED = ['payments', 'not_invoice', 'not_invoice_at', 'not_invoice_by', 'not_invoice_rule_id'];
   const today = () => NOW().slice(0, 10);
   const keep = (target, source, fields) => { for (const k of fields) { if (k in source) target[k] = source[k]; else delete target[k]; } };
 
@@ -67,6 +84,8 @@ function makeStateGuards({ procurement, NOW }) {
       derivePayments(d);
     } else if (entity === 'invoices') {
       delete d.delivery_note_ids;
+      INVOICE_MANAGED.forEach(k => delete d[k]);
+      deriveInvoicePayments(d);
       if (d.status !== 'sent') SENT_FIELDS.forEach(k => delete d[k]);
       syncInvoiceSent(d, opts.by);
     }
@@ -97,7 +116,8 @@ function makeStateGuards({ procurement, NOW }) {
         });
       }
     } else if (entity === 'invoices') {
-      keep(d, existing, [...SENT_FIELDS, 'delivery_note_ids']);
+      keep(d, existing, [...SENT_FIELDS, ...INVOICE_MANAGED, 'delivery_note_ids']);
+      deriveInvoicePayments(d);
       d._was_sent = existing.status === 'sent';
       syncInvoiceSent(d, opts.by);
     } else if (entity === 'weighing_certificates') {
@@ -135,4 +155,4 @@ function makeStateGuards({ procurement, NOW }) {
   return { onCreate, onUpdate, onDelete, GuardError };
 }
 
-module.exports = { makeStateGuards, GuardError, derivePayments };
+module.exports = { makeStateGuards, GuardError, derivePayments, deriveInvoicePayments };

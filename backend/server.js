@@ -2016,6 +2016,7 @@ function saveInvoiceFromExtraction(farmId, supplierId, extracted, fileInfo, sour
     status: 'pending', // pending | reviewed | approved
     extracted_raw: extracted,
   };
+  deriveInvoicePayments(data);
   db.prepare('INSERT INTO entities (id, entity_type, farm_id, data, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(
     id, 'invoices', farmId, JSON.stringify(data), NOW(), NOW()
   );
@@ -2090,7 +2091,7 @@ app.post('/api/invoices/:id/reextract', authMiddleware, reextractLimiter, async 
 
   const sourceMeta = { ...(cur.source_meta || {}), method, reextracted_at: NOW() };
   delete sourceMeta.extraction_error;
-  const updated = { ...cur, ...patch, extracted_raw: extracted, source_meta: sourceMeta };
+  const updated = deriveInvoicePayments({ ...cur, ...patch, extracted_raw: extracted, source_meta: sourceMeta });
   db.prepare("UPDATE entities SET data=?, updated_at=? WHERE entity_type='invoices' AND id=?").run(JSON.stringify(updated), NOW(), req.params.id);
   const found = Object.keys(extracted).filter(k => !isBlank(extracted[k])).length;
   console.log(`[invoices/reextract] ${req.params.id} method=${method} found=${found} filled=${filled.join(',') || '-'}`);
@@ -2623,7 +2624,6 @@ app.post('/api/gmail/sync', authMiddleware, async (req, res) => {
   res.status(202).json({ success: true, started: true, days });
 });
 
-// POST /api/invoices/:id/not-invoice — הקובץ אינו חשבונית: מוחק, רושם tombstone ולומד כלל
 // POST /api/invoices/:id/mark-sent — סימון ידני "נשלח לחשבונות" כשהמסמך הועבר בדרך אחרת
 // (וואטסאפ, מייל מתיבה אחרת, נמסר ביד, הספק שלח ישירות). לא שולח כלום — רק מתעד.
 // body: { via: 'whatsapp'|'email'|'hand'|'supplier'|'other', sent_at?: 'YYYY-MM-DD', note?: string }
@@ -2672,6 +2672,7 @@ app.post('/api/invoices/:id/unmark-sent', authMiddleware, (req, res) => {
   res.json({ success: true });
 });
 
+// POST /api/invoices/:id/not-invoice — הקובץ אינו חשבונית: מנפה (הפיך, ראו restore-invoice), רושם tombstone ולומד כלל
 app.post('/api/invoices/:id/not-invoice', authMiddleware, (req, res) => {
   const user = getUser(req.user.id);
   if (!user?.current_farm_id) return res.status(400).json({ error: 'משתמש ללא חוות ברירת מחדל' });
@@ -2687,17 +2688,20 @@ app.post('/api/invoices/:id/not-invoice', authMiddleware, (req, res) => {
   try { inv = JSON.parse(row.data || '{}'); } catch { /* פגום — עדיין מוחקים */ }
   const meta = inv.source_meta || {};
 
-  let rule = null;
+  let rule = null, ruleIsNew = false;
   if (meta.attachment_name) {
+    const known = new Set(getGmailIgnoreRules(farmId).map(r => r.id));
     rule = addGmailIgnoreRule(farmId, {
       from_email: meta.from,
       filename: meta.attachment_name,
       subject: meta.subject,
       created_by: req.user.id,
     });
+    ruleIsNew = !!rule && !known.has(rule.id);
   }
   if (meta.message_id) dismissGmailMessageId(farmId, meta.message_id);
-  db.prepare("DELETE FROM entities WHERE entity_type='invoices' AND id=?").run(req.params.id);
+  procurement.unlinkInvoice(farmId, user.full_name || user.email, req.params.id);
+  supplierInvoices.exclude(farmId, user.full_name || user.email, req.params.id, { rule_id: ruleIsNew ? rule.id : null });
 
   res.json({ success: true, rule });
 });
@@ -3146,7 +3150,7 @@ async function runGmailSync(farmId, conn, opts = {}) {
   // החשבון המחובר עצמו לא נחשב — העברות עצמיות ומיילים יוצאים עדיין צריכים נושא מתאים.
   const ownEmail = String(conn.email || '').toLowerCase().trim();
   const knownSenders = new Set([
-    ...invoiceMetas.map(d => d.source_meta?.from),
+    ...invoiceMetas.filter(d => !d.not_invoice).map(d => d.source_meta?.from),
     ...db.prepare("SELECT data FROM entities WHERE entity_type='suppliers' AND farm_id=?").all(farmId)
       .flatMap(r => { try { const s = JSON.parse(r.data || '{}'); return Array.isArray(s.email_addresses) ? s.email_addresses : []; } catch { return []; } }),
   ].filter(Boolean).map(e => String(e).toLowerCase().trim()).filter(e => e && e !== ownEmail));
@@ -4971,8 +4975,10 @@ app.put('/api/pesticide-prices', authMiddleware, (req, res) => {
 const procurement = require('./procurement').registerProcurementRoutes(app, { db, getUser, authMiddleware, getFarmMember, NOW, uuidv4 });
 // תשלומי לקוחות: תשלום אחד שמשויך לתעודות שקילה שהוא סוגר (customerPayments.js). לפני /api/:entity
 require('./customerPayments').registerCustomerPaymentRoutes(app, { db, getUser, authMiddleware, getFarmMember, NOW, uuidv4 });
+// תשלומים על חשבוניות ספקים + ניפוי/שחזור (supplierInvoices.js). לפני /api/:entity
+const supplierInvoices = require('./supplierInvoices').registerSupplierInvoiceRoutes(app, { db, getUser, authMiddleware, getFarmMember, NOW, uuidv4 });
 // מכונות מצב בבעלות השרת — הראוטים הגנריים ו-MCP לא קופצים מצבים (stateGuards.js)
-const { makeStateGuards, GuardError } = require('./stateGuards');
+const { makeStateGuards, GuardError, deriveInvoicePayments } = require('./stateGuards');
 const stateGuards = makeStateGuards({ procurement, NOW });
 const guardFail = (res, e) => { if (e instanceof GuardError) { res.status(e.status).json({ error: e.message }); return true; } throw e; };
 require('./mcp')(app, { stateGuards, farmTrialExpired, db, listEntities, formatEntity, getUser, getFarmMember, authMiddleware, uuidv4, NOW, syncSeedingDates, computePesticideStock, upsertPesticidePrice, procurement, UPLOADS_DIR, fileLinkSecret: TOKEN_ENC_KEY, canReadEntity });

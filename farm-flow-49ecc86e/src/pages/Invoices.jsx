@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef, lazy, Suspense } from 'react';
-import { Invoice, Supplier, User } from '@/entities/all';
+import { Customer, Invoice, Supplier } from '@/entities/all';
 import { getMeCached } from '@/api/cachedReads';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { createPageUrl } from '@/utils';
@@ -14,7 +14,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import {
   Plus, Search, FileText, Camera, Upload, Loader2, Mail,
   CheckCircle2, Clock, AlertTriangle, SlidersHorizontal, ChevronDown, ChevronUp,
-  RefreshCw, Trash2, Send, CheckSquare, Square, X, Ban, List, LayoutGrid, Receipt, Sparkles
+  RefreshCw, Trash2, Send, CheckSquare, Square, X, Ban, List, LayoutGrid, Receipt, Sparkles,
+  BarChart3, MoreHorizontal, RotateCcw, UserCheck, Wallet
 } from 'lucide-react';
 import { getMavenConfig, uploadInvoiceToMaven, mavenExpenseLabel } from '@/api/mavenExpense';
 import { reextractInvoice, isMissingData } from '@/api/invoiceReextract';
@@ -23,8 +24,16 @@ import { useToast } from '@/components/ui/use-toast';
 import PageHeader from "@/components/common/PageHeader";
 import { Label } from '@/components/ui/label';
 import { DateInput } from '@/components/ui/date-input';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { markNotInvoice, restoreInvoice } from '@/api/invoicePayments';
+import InvoicePaymentDialog from '@/components/invoices/InvoicePaymentDialog';
+import AssignCustomerDialog from '@/components/invoices/AssignCustomerDialog';
+import PaymentBadge from '@/components/invoices/PaymentBadge';
+import { INVOICE_TYPES, TYPE_LABEL, categoryOf, countsInTotals, customerLabel, fmtMoney, paymentInfo, sortCustomers, sumInvoices } from '@/lib/supplierInvoices';
 // Lazy — the scanner (perspective/filters) only loads when the user scans an image
 const ScanDialog = lazy(() => import('@/components/invoices/ScanDialog'));
+// Lazy — recharts נטען רק כשפותחים את הסיכום
+const InvoiceSummary = lazy(() => import('@/components/invoices/InvoiceSummary'));
 
 const BASE_URL = import.meta.env.VITE_API_URL || '/api';
 
@@ -55,17 +64,24 @@ const SOURCE_LABEL = { upload: 'העלאה', gmail: 'Gmail', manual: 'ידני' 
 const MONTH_NAMES = ['ינואר', 'פברואר', 'מרץ', 'אפריל', 'מאי', 'יוני',
   'יולי', 'אוגוסט', 'ספטמבר', 'אוקטובר', 'נובמבר', 'דצמבר'];
 
-function fmtCurrency(n, c) {
-  if (n === null || n === undefined || isNaN(Number(n))) return '—';
-  const sign = c === 'USD' ? '$' : c === 'EUR' ? '€' : '₪';
-  return `${sign}${Number(n).toLocaleString('he-IL', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-}
+const fmtCurrency = fmtMoney;
+
+// זיכוי מוצג במינוס, כמו שהוא נספר בסכומים
+const signedTotal = (inv) => { const p = paymentInfo(inv); return p.total === null ? null : p.sign * p.total; };
+
+const CATEGORIES = [['invoice', 'חשבוניות'], ['other', 'לא חשבוניות'], ['excluded', 'נופו']];
+const CATEGORY_HINT = {
+  other: 'קבלות, תעודות משלוח ומסמכים מסוג "אחר". הם לא נספרים בסכומים. זוהה לא נכון? פתח את המסמך ושנה את הסוג.',
+  excluded: 'מסמכים שסימנת כלא-חשבונית. הם לא נספרים, ואפשר לשחזר או למחוק אותם.',
+};
 
 export default function Invoices({ embedded = false }) {
   const location = useLocation();
   const navigate = useNavigate();
   const [invoices, setInvoices] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
+  const [customers, setCustomers] = useState([]);
+  const [category, setCategory] = useState('invoice'); // invoice | other | excluded | summary
   const [isLoading, setIsLoading] = useState(true);
   const [scanning, setScanning] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -75,6 +91,11 @@ export default function Invoices({ embedded = false }) {
   const [supplierFilter, setSupplierFilter] = useState(new URLSearchParams(location.search).get('supplier_id') || 'all');
   const [statusFilter, setStatusFilter] = useState('all');
   const [sourceFilter, setSourceFilter] = useState('all');
+  const [payFilter, setPayFilter] = useState('all'); // all | open | unpaid | partial | paid | overdue
+  const [customerFilter, setCustomerFilter] = useState('all');
+  const [typeFilter, setTypeFilter] = useState('all');
+  const [payOpen, setPayOpen] = useState(false);
+  const [assignOpen, setAssignOpen] = useState(false);
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState(() => new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -105,12 +126,14 @@ export default function Invoices({ embedded = false }) {
       const user = await getMeCached();
       if (!user?.current_farm_id) return;
       getMavenConfig(user.current_farm_id).then(setMavenCfg);
-      const [invList, supList] = await Promise.all([
+      const [invList, supList, cusList] = await Promise.all([
         Invoice.filter({ farm_id: user.current_farm_id }),
         Supplier.filter({ farm_id: user.current_farm_id }),
+        Customer.filter({ farm_id: user.current_farm_id }).catch(() => []),
       ]);
       setInvoices((Array.isArray(invList) ? invList : []).sort((a, b) => String(b.date || b.created_at).localeCompare(String(a.date || a.created_at))));
       setSuppliers(Array.isArray(supList) ? supList : []);
+      setCustomers(sortCustomers(cusList));
     } catch (e) {
       console.error(e);
       toast({ title: 'שגיאה בטעינה', variant: 'destructive' });
@@ -138,9 +161,15 @@ export default function Invoices({ embedded = false }) {
     }
   }, [location.search]);
 
-  const filtered = useMemo(() => {
+  const matching = useMemo(() => {
     const s = search.trim().toLowerCase();
     return invoices.filter(inv => {
+      if (payFilter !== 'all') {
+        const p = paymentInfo(inv);
+        if (payFilter === 'overdue' ? !p.overdue : payFilter === 'open' ? p.status === 'paid' : p.status !== payFilter) return false;
+      }
+      if (customerFilter === 'none' ? inv.customer_id : customerFilter === 'any' ? !inv.customer_id : customerFilter !== 'all' && inv.customer_id !== customerFilter) return false;
+      if (typeFilter === 'unknown' ? TYPE_LABEL[inv.invoice_type] : typeFilter !== 'all' && inv.invoice_type !== typeFilter) return false;
       if (supplierFilter !== 'all' && inv.supplier_id !== supplierFilter) return false;
       if (statusFilter === 'sent_mail') { if (!inv.sent_to_bookkeeper_at) return false; }
       else if (statusFilter === 'unsent_mail') { if (inv.sent_to_bookkeeper_at) return false; }
@@ -153,10 +182,17 @@ export default function Invoices({ embedded = false }) {
       return (
         String(inv.invoice_number || '').toLowerCase().includes(s) ||
         String(inv.supplier_name || '').toLowerCase().includes(s) ||
+        String(inv.customer_name || '').toLowerCase().includes(s) ||
         String(inv.notes || '').toLowerCase().includes(s)
       );
     });
-  }, [invoices, search, supplierFilter, statusFilter, sourceFilter]);
+  }, [invoices, search, supplierFilter, statusFilter, sourceFilter, payFilter, customerFilter, typeFilter]);
+  const isSummary = category === 'summary';
+  const shownCategory = isSummary ? 'invoice' : category;
+  const filtered = useMemo(() => matching.filter(inv => categoryOf(inv) === shownCategory), [matching, shownCategory]);
+  const categoryCounts = useMemo(() => matching.reduce((c, inv) => { const k = categoryOf(inv); c[k] = (c[k] || 0) + 1; return c; }, {}), [matching]);
+  const activeFilters = [supplierFilter, statusFilter, sourceFilter, payFilter, customerFilter, typeFilter].filter(v => v !== 'all').length + (search.trim() ? 1 : 0);
+  const clearFilters = () => { setSearch(''); [setSupplierFilter, setStatusFilter, setSourceFilter, setPayFilter, setCustomerFilter, setTypeFilter].forEach(f => f('all')); };
 
   // קיבוץ לחודשים. הרשימה כבר ממוינת יורד לפי תאריך, כך שהסדר בתוך כל חודש נשמר.
   // סכום נצבר לפי מטבע — חיבור שקלים לדולרים לכותרת אחת היה נותן מספר חסר משמעות.
@@ -168,12 +204,15 @@ export default function Invoices({ embedded = false }) {
       const valid = d && !isNaN(d.getTime());
       const key = valid ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` : 'unknown';
       const label = valid ? `${MONTH_NAMES[d.getMonth()]} ${d.getFullYear()}` : 'ללא תאריך';
-      if (!map.has(key)) map.set(key, { key, label, items: [], totals: {} });
-      const g = map.get(key);
-      g.items.push(inv);
-      if (typeof inv.total === 'number' && !isNaN(inv.total)) {
-        const c = inv.currency || 'ILS';
-        g.totals[c] = (g.totals[c] || 0) + inv.total;
+      if (!map.has(key)) map.set(key, { key, label, items: [], totals: {}, open: {} });
+      map.get(key).items.push(inv);
+    }
+    for (const g of map.values()) {
+      // בחשבוניות: זיכוי מקטין, ונדחתה לא נספרת. בלשוניות האחרות מוצג סכום המסמכים כמו שהוא.
+      const counted = g.items.filter(inv => shownCategory !== 'invoice' || countsInTotals(inv));
+      for (const c of new Set(counted.map(inv => inv.currency || 'ILS'))) {
+        const t = sumInvoices(counted.filter(inv => (inv.currency || 'ILS') === c));
+        if (t.count > t.noTotal) { g.totals[c] = t.total; if (shownCategory === 'invoice' && t.open) g.open[c] = t.open; }
       }
     }
     return [...map.values()].sort((a, b) => {
@@ -181,7 +220,7 @@ export default function Invoices({ embedded = false }) {
       if (b.key === 'unknown') return -1;
       return b.key.localeCompare(a.key); // חודש אחרון קודם
     });
-  }, [filtered]);
+  }, [filtered, shownCategory]);
 
   const toggleMonth = (key) => {
     setCollapsedMonths(prev => {
@@ -208,7 +247,10 @@ export default function Invoices({ embedded = false }) {
     });
   };
 
-  const supplierName = (id) => suppliers.find(s => s.id === id)?.name || '—';
+  const supplierName = useCallback((id) => suppliers.find(s => s.id === id)?.name || '—', [suppliers]);
+  const summarySupplier = useCallback((inv) => inv.supplier_name || supplierName(inv.supplier_id), [supplierName]);
+  const customerName = useCallback((inv) => customers.find(c => c.id === inv.customer_id)?.name || inv.customer_name || 'לקוח שנמחק', [customers]);
+  const switchCategory = (c) => { setCategory(c); exitSelect(); };
 
   // פונקציה ולא קומפוננטה: קומפוננטה שמוגדרת בתוך render היא טיפוס חדש בכל רינדור,
   // ו-React היה מפרק ובונה מחדש את הכותרת בכל שינוי סטייט.
@@ -234,11 +276,27 @@ export default function Invoices({ embedded = false }) {
           <span className="font-semibold text-gray-800">{group.label}</span>
           <Badge variant="outline" className="text-xs">{group.items.length}</Badge>
           <span className="flex-1" />
-          <span className="text-sm font-bold text-gray-700 whitespace-nowrap">
-            {Object.entries(group.totals).map(([c, v]) => fmtCurrency(v, c)).join(' · ') || '—'}
+          <span className="text-left whitespace-nowrap">
+            <span className="block text-sm font-bold text-gray-700">{Object.entries(group.totals).map(([c, v]) => fmtCurrency(v, c)).join(' · ') || '—'}</span>
+            {Object.keys(group.open).length > 0 && <span className="block text-xs text-gray-500">פתוח {Object.entries(group.open).map(([c, v]) => fmtCurrency(v, c)).join(' · ')}</span>}
           </span>
         </button>
       </div>
+    );
+  };
+
+  // ניפוי / שחזור מתוך הכרטיס. אזור המגע גדול מהטקסט.
+  const renderSortOut = (inv) => {
+    const Icon = inv.not_invoice ? RotateCcw : Ban;
+    return (
+      <button
+        type="button"
+        onClick={(e) => { e.preventDefault(); e.stopPropagation(); if (inv.not_invoice) restoreOne(inv); else markOneNotInvoice(inv); }}
+        className={`inline-flex items-center gap-1 text-xs min-h-[32px] ${inv.not_invoice ? 'text-indigo-600' : 'text-gray-500 hover:text-red-600'}`}
+        title={inv.not_invoice ? 'החזר לרשימת החשבוניות' : 'הקובץ אינו חשבונית: העבר ל"נופו" ולמד לדלג עליו בעתיד'}
+      >
+        <Icon className="w-3 h-3" aria-hidden="true" /> {inv.not_invoice ? 'שחזר' : 'לא חשבונית'}
+      </button>
     );
   };
 
@@ -423,25 +481,21 @@ export default function Invoices({ embedded = false }) {
     // תפריט ההקשר של הדפדפן בלחיצה ארוכה על תמונה (אנדרואיד) — נחסם רק בזמן לחיצה שלנו
     onContextMenu: (e) => { const lp = longPress.current; if (lp.timer || lp.fired) e.preventDefault(); },
   });
+  const selectedInvoices = useMemo(() => invoices.filter(inv => selected.has(inv.id)), [invoices, selected]);
   const allFilteredSelected = filtered.length > 0 && filtered.every(inv => selected.has(inv.id));
   const toggleSelectAll = () => {
     setSelected(allFilteredSelected ? new Set() : new Set(filtered.map(inv => inv.id)));
   };
 
-  // "לא חשבונית" — מוחק, מונע חזרה בסריקה הבאה, ולומד כלל (שולח + תבנית שם קובץ)
-  const markNotInvoice = async (inv) => {
+  // "לא חשבונית" — עובר ללשונית "נופו" (אפשר לשחזר), ולומד לדלג על קבצים כאלה בסריקות הבאות
+  const markOneNotInvoice = async (inv) => {
     try {
-      const res = await fetch(`${BASE_URL}/invoices/${inv.id}/not-invoice`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${getToken()}` },
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      const data = await markNotInvoice(inv.id);
       toast({
-        title: 'סומן כלא-חשבונית',
+        title: 'הועבר ל"נופו"',
         description: data.rule
-          ? `נלמד כלל: קבצים בתבנית ${data.rule.filename_pattern} מ-${data.rule.from_email || 'כל שולח'} ידולגו בסריקות הבאות.`
-          : 'הרשומה נמחקה.',
+          ? `קבצים בתבנית ${data.rule.filename_pattern} מ-${data.rule.from_email || 'כל שולח'} ידולגו בסריקות הבאות. שחזור המסמך מבטל את זה.`
+          : 'אפשר לשחזר מהלשונית "נופו".',
       });
       await load();
     } catch (e) {
@@ -449,30 +503,25 @@ export default function Invoices({ embedded = false }) {
     }
   };
 
-  const bulkNotInvoice = async () => {
-    const ids = [...selected];
-    if (!ids.length) return;
-    if (!confirm(`לסמן ${ids.length} רשומות כלא-חשבוניות? הן יימחקו והמערכת תלמד לדלג עליהן.`)) return;
+  const runBulk = async (action, doneLabel) => {
     setBulkBusy(true);
     let ok = 0, fail = 0;
-    for (const id of ids) {
-      try {
-        const res = await fetch(`${BASE_URL}/invoices/${id}/not-invoice`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${getToken()}` },
-        });
-        if (!res.ok) throw new Error();
-        ok++;
-      } catch { fail++; }
+    for (const id of selected) {
+      try { await action(id); ok++; } catch { fail++; }
     }
     setBulkBusy(false);
-    toast({
-      title: `${ok} סומנו כלא-חשבוניות`,
-      description: fail ? `${fail} נכשלו` : 'הכללים נלמדו — סריקות עתידיות ידלגו עליהן.',
-      variant: fail ? 'destructive' : undefined,
-    });
+    toast({ title: `${ok} ${doneLabel}`, description: fail ? `${fail} נכשלו` : undefined, variant: fail ? 'destructive' : undefined });
     exitSelect();
     await load();
+  };
+  const bulkNotInvoice = () => {
+    if (!confirm(`לנפות ${selected.size} מסמכים שאינם חשבונית?\nהם יעברו ללשונית "נופו", ואפשר לשחזר אותם משם.`)) return;
+    runBulk(markNotInvoice, 'מסמכים נופו');
+  };
+  const bulkRestore = () => runBulk(restoreInvoice, 'מסמכים שוחזרו');
+  const restoreOne = async (inv) => {
+    try { await restoreInvoice(inv.id); toast({ title: 'המסמך שוחזר' }); await load(); }
+    catch (e) { toast({ title: 'השחזור נכשל', description: e.message, variant: 'destructive' }); }
   };
 
   const bulkDelete = async () => {
@@ -639,9 +688,9 @@ export default function Invoices({ embedded = false }) {
           compact={embedded}
           level={embedded ? 2 : 1}
           title="חשבוניות ספקים"
-          subtitle={`${filtered.length} מתוך ${invoices.length} חשבוניות`}
+          subtitle={activeFilters ? `${filtered.length} תואמים לסינון` : `${filtered.length} ${CATEGORIES.find(c => c[0] === shownCategory)[1]}`}
           actions={<>
-            <div className="flex rounded-lg border overflow-hidden">
+            {!isSummary && <div className="flex rounded-lg border overflow-hidden">
               <button
                 onClick={() => switchView('list')}
                 className={`px-2.5 py-2 ${view === 'list' ? 'bg-indigo-600 text-white' : 'bg-white text-gray-500 hover:bg-gray-50'}`}
@@ -656,8 +705,8 @@ export default function Invoices({ embedded = false }) {
               >
                 <LayoutGrid className="w-4 h-4" />
               </button>
-            </div>
-            {filtered.length > 0 && (
+            </div>}
+            {filtered.length > 0 && !isSummary && (
               selectMode ? (
                 <Button onClick={exitSelect} variant="outline" className="flex items-center gap-1.5">
                   <X className="w-4 h-4" /> בטל בחירה
@@ -704,7 +753,7 @@ export default function Invoices({ embedded = false }) {
           <button onClick={() => setFiltersOpen(o => !o)} className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-gray-100 border border-gray-200 text-sm font-medium text-gray-700">
             <div className="flex items-center gap-2">
               <SlidersHorizontal className="w-4 h-4 text-gray-500" />
-              סינון וחיפוש
+              סינון וחיפוש{activeFilters > 0 && <Badge className="text-xs">{activeFilters}</Badge>}
             </div>
             {filtersOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
           </button>
@@ -750,15 +799,66 @@ export default function Invoices({ embedded = false }) {
                   <SelectItem value="manual">ידני</SelectItem>
                 </SelectContent>
               </Select>
+              <Select value={payFilter} onValueChange={setPayFilter}>
+                <SelectTrigger aria-label="מצב תשלום"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">כל מצבי התשלום</SelectItem>
+                  <SelectItem value="open">פתוח (לא שולם / חלקי)</SelectItem>
+                  <SelectItem value="overdue">באיחור</SelectItem>
+                  <SelectItem value="unpaid">לא שולם</SelectItem>
+                  <SelectItem value="partial">שולם חלקית</SelectItem>
+                  <SelectItem value="paid">שולם</SelectItem>
+                </SelectContent>
+              </Select>
+              <Select value={customerFilter} onValueChange={setCustomerFilter}>
+                <SelectTrigger aria-label="לקוח"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">כל הלקוחות</SelectItem>
+                  <SelectItem value="none">ללא שיוך ללקוח</SelectItem>
+                  <SelectItem value="any">משויך ללקוח כלשהו</SelectItem>
+                  {customers.map(c => <SelectItem key={c.id} value={c.id}>{customerLabel(c)}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              <Select value={typeFilter} onValueChange={setTypeFilter}>
+                <SelectTrigger aria-label="סוג מסמך"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">כל סוגי המסמכים</SelectItem>
+                  {INVOICE_TYPES.map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}
+                  <SelectItem value="unknown">סוג לא זוהה</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
+            {activeFilters > 0 && (
+              <button type="button" onClick={clearFilters} className="mt-2 min-h-[36px] text-sm text-indigo-600 hover:underline inline-flex items-center gap-1"><X className="w-3.5 h-3.5" /> נקה סינון</button>
+            )}
           </CardContent>
         </Card>
 
+          <div className="mb-3">
+            <div className="flex gap-1 rounded-xl bg-gray-100 p-1 sm:w-fit">
+              {CATEGORIES.map(([k, l]) => (
+                <button key={k} type="button" aria-pressed={category === k} onClick={() => switchCategory(k)}
+                  className={`flex-1 sm:flex-none px-1 sm:px-4 min-h-[44px] sm:min-h-[36px] rounded-lg text-sm whitespace-nowrap ${category === k ? 'bg-white shadow-sm font-semibold text-gray-900' : 'text-gray-600'}`}>
+                  {l} <span className="text-xs text-gray-500">{categoryCounts[k] || 0}</span>
+                </button>
+              ))}
+              <button type="button" aria-pressed={isSummary} onClick={() => switchCategory('summary')}
+                className={`flex-1 sm:flex-none px-2 sm:px-4 min-h-[44px] sm:min-h-[36px] rounded-lg text-sm whitespace-nowrap inline-flex items-center justify-center gap-1 ${isSummary ? 'bg-white shadow-sm font-semibold text-gray-900' : 'text-gray-600'}`}>
+                <BarChart3 className="w-4 h-4 hidden sm:inline" aria-hidden="true" /> סיכום
+              </button>
+            </div>
+            {CATEGORY_HINT[category] && <p className="mt-2 text-xs text-gray-500">{CATEGORY_HINT[category]}</p>}
+          </div>
+
         {/* List */}
-        {filtered.length === 0 ? (
+        {isSummary ? (
+          <Suspense fallback={<div className="flex justify-center py-16"><Loader2 className="w-6 h-6 animate-spin text-indigo-600" /></div>}>
+            <InvoiceSummary invoices={filtered} supplierName={summarySupplier} customerName={customerName} />
+          </Suspense>
+        ) : filtered.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-16 text-gray-400">
             <FileText className="w-12 h-12 mb-3" />
-            <p className="text-sm">אין חשבוניות תואמות</p>
+            <p className="text-sm">{category === 'invoice' ? 'אין חשבוניות תואמות' : 'אין כאן מסמכים'}</p>
           </div>
         ) : view === 'gallery' ? (
           <div className="space-y-2">
@@ -832,13 +932,14 @@ export default function Invoices({ embedded = false }) {
                         {inv.supplier_name || supplierName(inv.supplier_id)}
                       </p>
                       <div className="flex items-center justify-between gap-1">
-                        <span className="text-sm font-bold text-gray-900">{fmtCurrency(inv.total, inv.currency)}</span>
+                        <span className="text-sm font-bold text-gray-900">{fmtCurrency(signedTotal(inv), inv.currency)}</span>
                         {inv.date && (
                           <span className="text-xs text-gray-400">
                             {(() => { try { return format(parseISO(inv.date), 'dd/MM/yy'); } catch { return inv.date; } })()}
                           </span>
                         )}
                       </div>
+                      <PaymentBadge invoice={inv} className="mt-1" />
                       {!selectMode && (
                         <div className="flex items-center justify-between mt-1">
                           <Link
@@ -848,15 +949,7 @@ export default function Invoices({ embedded = false }) {
                           >
                             פרטים
                           </Link>
-                          {inv.source === 'gmail' && (
-                            <button
-                              onClick={(e) => { e.preventDefault(); e.stopPropagation(); markNotInvoice(inv); }}
-                              className="inline-flex items-center gap-1 text-xs text-gray-400 hover:text-red-600"
-                              title="הקובץ אינו חשבונית"
-                            >
-                              <Ban className="w-3 h-3" /> לא חשבונית
-                            </button>
-                          )}
+                          {renderSortOut(inv)}
                         </div>
                       )}
                     </div>
@@ -901,6 +994,8 @@ export default function Invoices({ embedded = false }) {
                         <div className="flex items-center gap-2 flex-wrap mb-1">
                           <h3 className="font-semibold text-gray-900 truncate">{inv.supplier_name || supplierName(inv.supplier_id)}</h3>
                           <Badge className={`text-xs ${STATUS_COLOR[status]}`}>{STATUS_LABEL[status]}</Badge>
+                          <PaymentBadge invoice={inv} />
+                          {inv.invoice_type && inv.invoice_type !== 'tax_invoice' && TYPE_LABEL[inv.invoice_type] && <Badge variant="outline" className="text-xs">{TYPE_LABEL[inv.invoice_type]}</Badge>}
                           {inv.source === 'gmail' && <Badge variant="outline" className="text-xs"><Mail className="w-3 h-3 ml-1" />{SOURCE_LABEL[inv.source]}</Badge>}
                           {inv.sent_to_bookkeeper_at && (
                             <Badge className={`text-xs ${SENT_BADGE_CLASS}`} title={`${inv.sent_manually ? 'סומן ידנית · ' : ''}נשלח אל ${inv.sent_to || ''}`}>
@@ -915,22 +1010,15 @@ export default function Invoices({ embedded = false }) {
                         </div>
                         <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-gray-500">
                           {inv.invoice_number && <span>מס׳ {inv.invoice_number}</span>}
+                          {inv.customer_id && <span className="inline-flex items-center gap-1 text-violet-700"><UserCheck className="w-3 h-3" aria-hidden="true" />{customerName(inv)}</span>}
                           {inv.date && <span>{(() => { try { return format(parseISO(inv.date), 'dd/MM/yyyy'); } catch { return inv.date; } })()}</span>}
                           {inv.due_date && <span className="text-amber-600">פירעון {(() => { try { return format(parseISO(inv.due_date), 'dd/MM/yyyy'); } catch { return inv.due_date; } })()}</span>}
                         </div>
                       </div>
                       <div className="text-right flex-shrink-0">
-                        <p className="text-lg font-bold text-gray-900">{fmtCurrency(inv.total, inv.currency)}</p>
+                        <p className="text-lg font-bold text-gray-900">{fmtCurrency(signedTotal(inv), inv.currency)}</p>
                         {inv.vat_amount != null && <p className="text-xs text-gray-500">מע"מ {fmtCurrency(inv.vat_amount, inv.currency)}</p>}
-                        {!selectMode && inv.source === 'gmail' && (
-                          <button
-                            onClick={(e) => { e.preventDefault(); e.stopPropagation(); markNotInvoice(inv); }}
-                            className="mt-1 inline-flex items-center gap-1 text-xs text-gray-400 hover:text-red-600 transition-colors"
-                            title="הקובץ אינו חשבונית — מחק ולמד לדלג עליו בעתיד"
-                          >
-                            <Ban className="w-3 h-3" /> לא חשבונית
-                          </button>
-                        )}
+                        {!selectMode && renderSortOut(inv)}
                       </div>
                     </div>
                   </CardContent>
@@ -1029,32 +1117,43 @@ export default function Invoices({ embedded = false }) {
       {/* סרגל פעולות מרוכזות */}
       {selectMode && selected.size > 0 && (
         <div className="fixed bottom-16 sm:bottom-4 inset-x-0 z-40 px-4">
-          <div className="max-w-xl mx-auto bg-white rounded-xl shadow-2xl border p-3 flex flex-wrap items-center gap-2">
-            <span className="text-sm font-semibold text-gray-700 px-1">{reextractProgress ? `מזהה ${reextractProgress.done + 1}/${reextractProgress.total}…` : `נבחרו ${selected.size}`}</span>
-            <div className="flex-1" />
-            <Button onClick={bulkSend} disabled={bulkBusy} size="sm" className="flex items-center gap-1.5">
-              {bulkBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />} שלח מסומנים
-            </Button>
-            <Button onClick={bulkReextract} disabled={bulkBusy} size="sm" variant="outline" className="flex items-center gap-1.5" title="הרצת זיהוי הפרטים שוב על קובץ החשבונית. ממלא רק שדות ריקים">
-              {reextractProgress ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />} זהה פרטים מחדש
-            </Button>
-            {mavenCfg?.enabled && (
-              <Button onClick={bulkMaven} disabled={bulkBusy} size="sm" variant="outline" className="flex items-center gap-1.5 text-violet-700 border-violet-300 hover:bg-violet-50" title={mavenCfg.test_mode ? 'מצב בדיקה: נבדק מול Maven בלי לשמור' : 'העלאה למסך ההוצאות ב-Invoice Maven'}>
-                <Receipt className="w-4 h-4" /> העלה ל-Maven{mavenCfg.test_mode ? ' (בדיקה)' : ''}
+          <div className="max-w-xl mx-auto bg-white rounded-xl shadow-2xl border p-3 flex flex-wrap items-center gap-2 [&>button]:flex-auto sm:[&>button]:flex-none">
+            <span className="w-full sm:w-auto sm:flex-1 text-sm font-semibold text-gray-700 px-1">{reextractProgress ? `מזהה ${reextractProgress.done + 1}/${reextractProgress.total}…` : `נבחרו ${selected.size}`}</span>
+            {category === 'excluded' ? (
+              <Button onClick={bulkRestore} disabled={bulkBusy} size="sm" className="h-10 sm:h-8 gap-1.5">
+                {bulkBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <RotateCcw className="w-4 h-4" />} שחזר
               </Button>
-            )}
-            <Button onClick={() => setMarkSentOpen(true)} disabled={bulkBusy} size="sm" variant="outline" className="flex items-center gap-1.5" title="המסמכים הועברו לחשבונות בדרך אחרת — רק סימון, בלי שליחה">
-              <CheckSquare className="w-4 h-4" /> סמן כנשלח
-            </Button>
-            <Button onClick={bulkNotInvoice} disabled={bulkBusy} size="sm" variant="outline" className="flex items-center gap-1.5">
-              <Ban className="w-4 h-4" /> לא חשבוניות
-            </Button>
-            <Button onClick={bulkDelete} disabled={bulkBusy} size="sm" variant="outline" className="flex items-center gap-1.5 text-red-600 border-red-200 hover:bg-red-50">
-              <Trash2 className="w-4 h-4" /> מחק מסומנים
-            </Button>
+            ) : (<>
+              <Button onClick={() => setPayOpen(true)} disabled={bulkBusy} size="sm" className="h-10 sm:h-8 gap-1.5">
+                {bulkBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wallet className="w-4 h-4" />} שולם
+              </Button>
+              <Button onClick={() => setAssignOpen(true)} disabled={bulkBusy} size="sm" variant="outline" className="h-10 sm:h-8 gap-1.5">
+                <UserCheck className="w-4 h-4" /> לקוח
+              </Button>
+              <Button onClick={bulkNotInvoice} disabled={bulkBusy} size="sm" variant="outline" className="h-10 sm:h-8 gap-1.5">
+                <Ban className="w-4 h-4" /> נפה
+              </Button>
+            </>)}
+            <DropdownMenu dir="rtl">
+              <DropdownMenuTrigger asChild>
+                <Button disabled={bulkBusy} size="sm" variant="outline" className="h-10 sm:h-8 px-2.5" aria-label="פעולות נוספות"><MoreHorizontal className="w-4 h-4" /></Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" side="top" className="[&>*]:min-h-[44px] sm:[&>*]:min-h-0">
+                {category !== 'excluded' && (<>
+                  <DropdownMenuItem onSelect={bulkSend}><Send className="w-4 h-4" /> שלח לחשבונות</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => setTimeout(() => setMarkSentOpen(true))}><CheckSquare className="w-4 h-4" /> סמן כנשלח</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={bulkReextract}><Sparkles className="w-4 h-4" /> זהה פרטים מחדש</DropdownMenuItem>
+                  {mavenCfg?.enabled && <DropdownMenuItem onSelect={bulkMaven}><Receipt className="w-4 h-4" /> העלה ל-Maven{mavenCfg.test_mode ? ' (בדיקה)' : ''}</DropdownMenuItem>}
+                </>)}
+                <DropdownMenuItem onSelect={bulkDelete} className="text-red-600"><Trash2 className="w-4 h-4" /> מחק לצמיתות</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </div>
       )}
+
+      <InvoicePaymentDialog invoices={selectedInvoices} open={payOpen} onOpenChange={setPayOpen} onSaved={() => { exitSelect(); load(); }} />
+      <AssignCustomerDialog invoices={selectedInvoices} customers={customers} suppliers={suppliers} open={assignOpen} onOpenChange={setAssignOpen} onSaved={() => { exitSelect(); load(); }} />
 
       {/* סימון ידני כנשלח — המסמך הועבר לחשבונות ממקור אחר */}
       <Dialog open={markSentOpen} onOpenChange={setMarkSentOpen}>
