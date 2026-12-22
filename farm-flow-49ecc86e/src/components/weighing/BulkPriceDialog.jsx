@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { format } from "date-fns";
-import { EntryCertificate, EntryItem } from "@/entities/all";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
@@ -8,7 +7,8 @@ import { Loader2 } from "lucide-react";
 import { useToast } from "@/components/ui/use-toast";
 import { itemTotal } from "@/pages/EntryQuantities";
 
-// עדכון מחירים לפריטים של תעודות כניסה שסומנו ברשימה.
+// עדכון מחירים לפריטים של תעודות (שקילה או כניסה) שסומנו ברשימה — רק תעודות פתוחות (לא הושלמו/נשלחו).
+// certEntity / itemEntity — הישויות של סוג התעודה; שם הלקוח/הספק מגיע ב-customer_name בשני הסוגים.
 // הפריטים מקובצים לפי מוצר + איכות. מחיר בכותרת הקבוצה ממלא את כל השורות שלה; אפשר גם לשנות שורה בודדת.
 // בשמירה מתעדכנות רק שורות ששונו, וסיכום כל תעודה מחושב מחדש מכל הפריטים שלה.
 
@@ -19,7 +19,10 @@ const money = (v) => `₪${n(v).toLocaleString("he-IL", { minimumFractionDigits:
 const fmtDate = (d) => { try { return d ? format(new Date(d), "dd/MM") : ""; } catch { return ""; } };
 const METHODS = [["per_kg", 'ק"ג'], ["per_unit", "יחידה"]];
 
-export default function EntryBulkPriceDialog({ open, farmId, certificates, onClose, onSaved }) {
+const isOpenCert = (c) => c.status !== "completed" && c.status !== "shipped";
+const hasMavenDoc = (c) => (Array.isArray(c.maven_documents) ? c.maven_documents : []).some(d => d && !d.test);
+
+export default function BulkPriceDialog({ open, farmId, certificates, certEntity, itemEntity, partyLabel, onClose, onSaved }) {
   const { toast } = useToast();
   const [loading, setLoading] = useState(false);
   const [allItems, setAllItems] = useState([]);
@@ -27,7 +30,8 @@ export default function EntryBulkPriceDialog({ open, farmId, certificates, onClo
   const [groupPrice, setGroupPrice] = useState({}); // groupKey -> string
   const [saving, setSaving] = useState(false);
 
-  const certMap = useMemo(() => new Map((certificates || []).map(c => [c.id, c])), [certificates]);
+  const openCerts = useMemo(() => (certificates || []).filter(isOpenCert), [certificates]);
+  const certMap = useMemo(() => new Map(openCerts.map(c => [c.id, c])), [openCerts]);
 
   useEffect(() => {
     if (!open || !farmId) return;
@@ -35,12 +39,12 @@ export default function EntryBulkPriceDialog({ open, farmId, certificates, onClo
     setLoading(true);
     setDraft({});
     setGroupPrice({});
-    EntryItem.filter({ farm_id: farmId })
+    itemEntity.filter({ farm_id: farmId })
       .then(items => { if (alive) setAllItems(Array.isArray(items) ? items : []); })
-      .catch(e => { console.error("Failed to load entry items:", e); toast({ title: "שגיאה", description: "טעינת הפריטים נכשלה", variant: "destructive" }); })
+      .catch(e => { console.error("Failed to load certificate items:", e); toast({ title: "שגיאה", description: "טעינת הפריטים נכשלה", variant: "destructive" }); })
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [open, farmId, toast]);
+  }, [open, farmId, itemEntity, toast]);
 
   const items = useMemo(() => allItems.filter(it => certMap.has(it.certificate_id)), [allItems, certMap]);
 
@@ -96,7 +100,7 @@ export default function EntryBulkPriceDialog({ open, farmId, certificates, onClo
           const c = cur(it);
           const price = round2(n(c.price));
           const data = { price_per_unit: price, pricing_method: c.method, item_total: itemTotal({ ...it, price_per_unit: price, pricing_method: c.method }) };
-          await EntryItem.update(it.id, data);
+          await itemEntity.update(it.id, data);
           updated.set(it.id, { ...it, ...data });
         }));
       }
@@ -104,7 +108,7 @@ export default function EntryBulkPriceDialog({ open, farmId, certificates, onClo
       const certIds = [...new Set(changed.map(it => it.certificate_id))];
       await Promise.all(certIds.map(cid => {
         const total_amount = round2(next.filter(it => it.certificate_id === cid).reduce((s, it) => s + n(it.item_total), 0));
-        return EntryCertificate.update(cid, { total_amount });
+        return certEntity.update(cid, { total_amount });
       }));
       toast({ title: "המחירים עודכנו", description: `${updated.size} שורות ב-${certIds.length} תעודות` });
       onSaved?.();
@@ -116,24 +120,30 @@ export default function EntryBulkPriceDialog({ open, farmId, certificates, onClo
     }
   };
 
-  const completedCount = (certificates || []).filter(c => c.status === "completed").length;
+  const closedCount = (certificates || []).length - openCerts.length;
+  const mavenCount = openCerts.filter(hasMavenDoc).length;
 
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!o && !saving) onClose(); }}>
       <DialogContent dir="rtl" className="w-[95vw] max-w-3xl max-h-[92vh] flex flex-col">
         <DialogHeader>
-          <DialogTitle>עדכון מחירים · {(certificates || []).length} תעודות</DialogTitle>
+          <DialogTitle>עדכון מחירים · {openCerts.length} תעודות פתוחות</DialogTitle>
           <DialogDescription>
             מחיר בשורת המוצר ממלא את כל הפריטים שלו בתעודות שסומנו. אפשר גם לשנות פריט בודד. נשמרים רק פריטים ששונו.
-            {completedCount > 0 && ` ${completedCount} מהתעודות כבר הושלמו.`}
           </DialogDescription>
+          {closedCount > 0 && (
+            <p className="text-sm text-amber-700">{closedCount} מהתעודות שסומנו כבר הושלמו או נשלחו, ולכן לא נכללות כאן.</p>
+          )}
+          {mavenCount > 0 && (
+            <p className="text-sm text-amber-700">ל-{mavenCount} מהתעודות כבר הופק מסמך ב-Maven. שינוי המחיר כאן לא מעדכן אותו.</p>
+          )}
         </DialogHeader>
 
         <div className="flex-1 overflow-y-auto -mx-1 px-1 min-h-[140px]">
           {loading ? (
             <div className="flex justify-center py-10"><Loader2 className="w-6 h-6 animate-spin text-indigo-600" /></div>
           ) : groups.length === 0 ? (
-            <p className="text-center text-sm text-gray-500 py-10">אין פריטים בתעודות שסומנו</p>
+            <p className="text-center text-sm text-gray-500 py-10">{openCerts.length === 0 ? "אין תעודות פתוחות בין התעודות שסומנו" : "אין פריטים בתעודות שסומנו"}</p>
           ) : (
             <div className="space-y-3">
               {groups.map(g => {
@@ -166,7 +176,7 @@ export default function EntryBulkPriceDialog({ open, farmId, certificates, onClo
                         return (
                           <li key={it.id} className={`flex flex-wrap items-center gap-2 px-3 py-2 text-sm ${isChanged(it) ? "bg-amber-50" : ""}`}>
                             <div className="flex-1 min-w-[150px]">
-                              <div className="font-medium">{cert.supplier_name || "ללא ספק"}</div>
+                              <div className="font-medium">{cert.customer_name || `ללא ${partyLabel}`}</div>
                               <div className="text-xs text-gray-500">
                                 #{cert.reference_number || String(cert.id || "").slice(-5)} · {fmtDate(cert.date)} · {it.package_count || 0} × {it.packaging_type || "אריזה"} · {kg(it.net_weight)} ק"ג
                               </div>

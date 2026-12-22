@@ -14,7 +14,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { format, parseISO, isToday, isYesterday } from "date-fns";
 import { he } from 'date-fns/locale'; // Import Hebrew locale
 import { Plus, Edit, Eye, Printer, Truck, Trash2, Clock, User as UserIcon, Scale, X, Archive, Filter, Copy, CheckSquare, PieChart, Loader2, FileText, CheckCircle2, SlidersHorizontal, ChevronDown, ChevronUp, Share2, Check, MoreVertical, BarChart3, Tag, Wallet } from "lucide-react";
-import EntryBulkPriceDialog from "../components/weighing/EntryBulkPriceDialog";
+import BulkPriceDialog from "../components/weighing/BulkPriceDialog";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { createPageUrl } from "@/utils";
 import { useToast } from "@/components/ui/use-toast";
@@ -78,7 +78,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
   const [selectedCertificates, setSelectedCertificates] = useState(new Set());
   const [isBulkActionsOpen, setIsBulkActionsOpen] = useState(false);
   const [selectMode, setSelectMode] = useState(false); // מצב בחירה מרובה בנייד
-  const [bulkPriceOpen, setBulkPriceOpen] = useState(false); // עדכון מחירים לתעודות כניסה שסומנו
+  const [bulkPriceOpen, setBulkPriceOpen] = useState(false); // עדכון מחירים לתעודות שסומנו
   // דוח תעודות פתוחות ללקוח
   const [reportOpen, setReportOpen] = useState(false);
   const [reportData, setReportData] = useState(null);
@@ -870,12 +870,10 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                        <DropdownMenuItem onClick={() => handleBulkStatusChange("shipped")}>
                          עדכן לנשלח
                        </DropdownMenuItem>
-                       {isPurchase && (
-                         <DropdownMenuItem onClick={() => setBulkPriceOpen(true)}>
-                           <Tag className="w-4 h-4 ml-2" />
-                           עדכון מחירים
-                         </DropdownMenuItem>
-                       )}
+                       <DropdownMenuItem onClick={() => setBulkPriceOpen(true)}>
+                         <Tag className="w-4 h-4 ml-2" />
+                         עדכון מחירים
+                       </DropdownMenuItem>
                        {!isPurchase && (
                          <DropdownMenuItem onClick={() => openCustomerPayment((certificates || []).filter(c => selectedCertificates.has(c.id)))}>
                            <Wallet className="w-4 h-4 ml-2" />
@@ -1581,13 +1579,11 @@ export default function WeighingCertificates({ mode = 'sale' }) {
       {isMobile && selectMode && (
         <div className="fixed bottom-16 inset-x-0 z-40 bg-white/95 backdrop-blur border-t px-3 py-2.5 flex items-center gap-2 shadow-[0_-4px_12px_rgba(0,0,0,0.08)]">
           <span className="text-sm font-semibold text-gray-800 whitespace-nowrap">{selectedCertificates.size} נבחרו</span>
-          <div className="flex gap-1.5 mr-auto">
-            {isPurchase && (
-              <Button size="sm" variant="outline" className="h-10 px-3.5" title="עדכון מחירים" aria-label="עדכון מחירים"
-                disabled={selectedCertificates.size === 0} onClick={() => setBulkPriceOpen(true)}>
-                <Tag className="w-4 h-4" />
-              </Button>
-            )}
+          <div className="flex flex-1 min-w-0 justify-end gap-1 [&>button]:flex-1 [&>button]:min-w-0 [&>button]:max-w-12 [&>button]:px-0">
+            <Button size="sm" variant="outline" className="h-10 px-3.5" title="עדכון מחירים" aria-label="עדכון מחירים"
+              disabled={selectedCertificates.size === 0} onClick={() => setBulkPriceOpen(true)}>
+              <Tag className="w-4 h-4" />
+            </Button>
             {!isPurchase && (
               <Button size="sm" variant="outline" className="h-10 px-3.5" title="תשלום לקוח" aria-label="תשלום לקוח"
                 disabled={selectedCertificates.size === 0} onClick={() => openCustomerPayment((certificates || []).filter(c => selectedCertificates.has(c.id)))}>
@@ -1626,15 +1622,16 @@ export default function WeighingCertificates({ mode = 'sale' }) {
         </div>
       )}
 
-      {isPurchase && (
-        <EntryBulkPriceDialog
-          open={bulkPriceOpen}
-          farmId={currentFarm?.id}
-          certificates={bulkPriceOpen ? (Array.isArray(certificates) ? certificates : []).filter(c => selectedCertificates.has(c.id)) : []}
-          onClose={() => setBulkPriceOpen(false)}
-          onSaved={() => { setBulkPriceOpen(false); loadData(); }}
-        />
-      )}
+      <BulkPriceDialog
+        open={bulkPriceOpen}
+        farmId={currentFarm?.id}
+        certificates={bulkPriceOpen ? (Array.isArray(certificates) ? certificates : []).filter(c => selectedCertificates.has(c.id)) : []}
+        certEntity={WeighingCertificate}
+        itemEntity={WeighingItem}
+        partyLabel={M.party}
+        onClose={() => setBulkPriceOpen(false)}
+        onSaved={() => { setBulkPriceOpen(false); loadData(); }}
+      />
 
       {/* Simplified New certificate dialog */}
       <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
