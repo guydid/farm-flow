@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import EntitySelect from "@/components/common/EntitySelect";
+import InlineEntityPicker from "@/components/common/InlineEntityPicker";
 import { sortByUsage } from "@/lib/sortByUsage";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { format, parseISO, isToday, isYesterday } from "date-fns";
@@ -1635,7 +1636,11 @@ export default function WeighingCertificates({ mode = 'sale' }) {
 
       {/* Simplified New certificate dialog */}
       <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-        <DialogContent className={isMobile ? "w-[95vw] max-w-[95vw]" : "sm:max-w-lg"} dir="rtl">
+        {/* בנייד: החלון צמוד לראש המסך כדי שהמקלדת לא תכסה את הרשימה, ובלי פוקוס אוטומטי שפותח אותה */}
+        <DialogContent
+          className={isMobile ? "w-[95vw] max-w-[95vw] top-3 translate-y-0 max-h-[96dvh] overflow-y-auto gap-2 p-4 rounded-lg outline-none focus-visible:outline-none focus-visible:ring-0 data-[state=open]:slide-in-from-top-4 data-[state=closed]:slide-out-to-top-4" : "sm:max-w-lg"}
+          onOpenAutoFocus={isMobile ? (e) => { e.preventDefault(); e.currentTarget?.focus?.(); } : undefined}
+          dir="rtl">
           <DialogHeader>
             <DialogTitle>{M.one} חדשה</DialogTitle>
           </DialogHeader>
@@ -1645,18 +1650,19 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                 <>
                   <div>
                     <Label className="text-base font-semibold">{M.party} *</Label>
-                    <EntitySelect searchable
-                      className="mt-1"
-                      options={sortedCustomers}
-                      value={formData.customer_id}
-                      onValueChange={(value) => setFormData(prev => ({ ...prev, customer_id: value }))}
-                      placeholder={M.pickParty}
-                      quickAdd={M.quickAdd}
-                      quickAddInitial={isPurchase ? { is_farmer: true } : undefined}
-                      farmId={currentFarm?.id}
-                      onCreated={addCustomerToList}
-                      required
-                    />
+                    <div className="mt-1">
+                      <InlineEntityPicker
+                        options={sortedCustomers}
+                        value={formData.customer_id}
+                        onValueChange={(value) => setFormData(prev => ({ ...prev, customer_id: value }))}
+                        label={M.party}
+                        searchPlaceholder={M.searchParty}
+                        quickAdd={M.quickAdd}
+                        quickAddInitial={isPurchase ? { is_farmer: true } : undefined}
+                        farmId={currentFarm?.id}
+                        onCreated={addCustomerToList}
+                      />
+                    </div>
                     {isPurchase && (
                       <p className={`text-xs mt-1.5 ${(customers || []).length ? "text-muted-foreground" : "text-amber-700"}`}>
                         {(customers || []).length
@@ -1768,7 +1774,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                 </>
               )}
             
-            <DialogFooter className="pt-4">
+            <DialogFooter className="pt-4 gap-2 sm:gap-0">
               <Button type="button" variant="outline" onClick={() => setIsDialogOpen(false)}>
                 ביטול
               </Button>
