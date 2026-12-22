@@ -87,6 +87,9 @@ export default function WeighingCertificates({ mode = 'sale' }) {
   const [reportMode, setReportMode] = useState('product'); // 'product' = לפי פריט (ברירת מחדל), 'day' = לפי יום
   // סטטוסי תעודות בדוח הלקוח: 'open' = כל מה שלא הושלם/נשלח (ברירת מחדל), 'completed', 'shipped'
   const [reportStatuses, setReportStatuses] = useState(['open']);
+  const [reportRange, setReportRange] = useState({ from: '', to: '' }); // טווח תאריכים לדוח (ISO), ריק = ללא הגבלה
+  const [reportCustomerId, setReportCustomerId] = useState(''); // נשמר גם כשאין תוצאות, כדי ששינוי סינון יפיק את הדוח מחדש
+  const reportRequest = useRef(0); // רק הבקשה האחרונה מעדכנת את הדוח
   const [reportSearch, setReportSearch] = useState('');
   const reportRef = useRef(null);
   const [salesSummary, setSalesSummary] = useState(null);
@@ -453,38 +456,60 @@ export default function WeighingCertificates({ mode = 'sale' }) {
     const next = reportStatuses.includes(value) ? reportStatuses.filter(v => v !== value) : [...reportStatuses, value];
     if (next.length === 0) return; // חייב להישאר לפחות סטטוס אחד
     setReportStatuses(next);
-    if (reportData?.customer?.id) buildCustomerReport(reportData.customer.id, next);
+    if (reportCustomerId) buildCustomerReport(reportCustomerId, next, reportRange);
+  };
+  const changeReportRange = (patch) => {
+    const next = { ...reportRange, ...patch };
+    if (next.from === reportRange.from && next.to === reportRange.to) return;
+    setReportRange(next);
+    if (reportCustomerId) buildCustomerReport(reportCustomerId, reportStatuses, next);
+  };
+  const openReport = () => { resetReport(); setReportSearch(''); setReportOpen(true); };
+  const resetReport = () => {
+    reportRequest.current++; // מבטל הפקה שעדיין רצה
+    setReportBusy(false);
+    setReportData(null);
+    setReportCustomerId('');
   };
 
   const matchesReportStatus = (status, statuses) =>
     statuses.includes(status === 'completed' || status === 'shipped' ? status : 'open');
+  // כשיש סינון תאריכים, תעודות בלי תאריך לא נכללות (כמו בסינון הרשימה)
+  const matchesReportRange = (date, { from, to }) => {
+    const day = String(date || '').slice(0, 10);
+    return (!from || (day && day >= from)) && (!to || (day && day <= to));
+  };
+  const hasReportRange = !!(reportRange.from || reportRange.to);
 
   // תעודות ברכש כבר מומרות ל-customer_id (fromStored)
   const sortedCustomers = sortByUsage(customers, certificates);
 
-  // בבורר הדוח מופיעים רק מי שיש להם תעודות בסטטוסים שנבחרו
+  // בבורר הדוח מופיעים רק מי שיש להם תעודות בסטטוסים ובתאריכים שנבחרו
   const partiesWithCerts = new Set(
-    (certificates || []).filter(c => c && matchesReportStatus(c.status, reportStatuses)).map(c => c.customer_id)
+    (certificates || []).filter(c => c && matchesReportStatus(c.status, reportStatuses) && matchesReportRange(c.date, reportRange)).map(c => c.customer_id)
   );
   const reportParties = sortedCustomers.filter(c => partiesWithCerts.has(c.id));
   const reportQuery = reportSearch.trim().toLowerCase();
   const shownReportParties = reportParties.filter(c => (c.name || '').toLowerCase().includes(reportQuery));
 
   // דוח תעודות ללקוח לפי הסטטוסים שנבחרו (ברירת מחדל: פתוחות = לא הושלם/נשלח), מקובצות לפי יום עם פריטים
-  const buildCustomerReport = async (customerId, statuses = reportStatuses) => {
+  const buildCustomerReport = async (customerId, statuses = reportStatuses, range = reportRange) => {
     const customer = (customers || []).find(c => c.id === customerId);
     if (!customer || !currentFarm?.id) return;
+    const request = ++reportRequest.current;
+    setReportCustomerId(customerId);
     setReportBusy(true);
     setReportData(null);
     try {
       const openCerts = (certificates || []).filter(c =>
-        c && c.customer_id === customerId && matchesReportStatus(c.status, statuses)
+        c && c.customer_id === customerId && matchesReportStatus(c.status, statuses) && matchesReportRange(c.date, range)
       );
       if (openCerts.length === 0) {
-        toast({ title: "אין תעודות", description: `אין ${reportStatusText(statuses).noun} ל${M.party} ${customer.name}` });
+        toast({ title: "אין תעודות", description: `אין ${reportStatusText(statuses).noun} ל${M.party} ${customer.name}${range.from || range.to ? ' בתאריכים שנבחרו' : ''}` });
         return;
       }
       const allItems = await WeighingItem.filter({ farm_id: currentFarm.id });
+      if (request !== reportRequest.current) return;
       const byCert = {};
       (Array.isArray(allItems) ? allItems : []).forEach(it => {
         if (it?.certificate_id) (byCert[it.certificate_id] = byCert[it.certificate_id] || []).push(it);
@@ -505,12 +530,13 @@ export default function WeighingCertificates({ mode = 'sale' }) {
         packages: openCerts.reduce((s, c) => s + (parseInt(c.total_packages) || 0), 0),
         amount: openCerts.reduce((s, c) => s + (parseFloat(c.total_amount) || 0), 0),
       };
-      setReportData({ customer, groups, productGroups, totals, statuses: [...statuses] });
+      setReportData({ customer, groups, productGroups, totals, statuses: [...statuses], range });
     } catch (error) {
+      if (request !== reportRequest.current) return;
       console.error("Failed to build customer report:", error);
       toast({ title: "שגיאה", description: "הפקת הדוח נכשלה", variant: "destructive" });
     } finally {
-      setReportBusy(false);
+      if (request === reportRequest.current) setReportBusy(false);
     }
   };
 
@@ -872,7 +898,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                      </DropdownMenuContent>
                    </DropdownMenu>
                  )}
-                 <Button variant="outline" onClick={() => { setReportOpen(true); setReportData(null); setReportSearch(''); }}>
+                 <Button variant="outline" onClick={openReport}>
                     <FileText className="w-4 h-4 ml-2" />
                     {M.report}
                  </Button>
@@ -923,7 +949,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                 variant="outline"
                 size="sm"
                 className="sm:hidden w-full h-9"
-                onClick={() => { setReportOpen(true); setReportData(null); setReportSearch(''); }}
+                onClick={openReport}
               >
                 <FileText className="w-4 h-4 ml-2" />
                 {M.reportLong}
@@ -1761,7 +1787,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
       {shareLayoutElement}
 
       {/* דוח תעודות פתוחות ללקוח */}
-      <Dialog open={reportOpen} onOpenChange={(open) => { if (!open) { setReportOpen(false); setReportData(null); } }}>
+      <Dialog open={reportOpen} onOpenChange={(open) => { if (!open) { setReportOpen(false); resetReport(); } }}>
         <DialogContent className="max-w-3xl max-h-[92vh] overflow-y-auto" dir="rtl">
           <DialogHeader>
             <DialogTitle>{M.reportTitle}</DialogTitle>
@@ -1789,6 +1815,26 @@ export default function WeighingCertificates({ mode = 'sale' }) {
             </div>
           </div>
 
+          {/* טווח תאריכים */}
+          <div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label htmlFor="report-from" className="text-sm font-semibold">מתאריך</Label>
+                <DateInput id="report-from" value={reportRange.from} onChange={e => changeReportRange({ from: e.target.value })} className="mt-1" />
+              </div>
+              <div>
+                <Label htmlFor="report-to" className="text-sm font-semibold">עד תאריך</Label>
+                <DateInput id="report-to" value={reportRange.to} onChange={e => changeReportRange({ to: e.target.value })} className="mt-1" />
+              </div>
+            </div>
+            {reportRange.from && reportRange.to && reportRange.from > reportRange.to && (
+              <p role="alert" className="text-sm text-red-600 mt-1">תאריך ההתחלה מאוחר מתאריך הסיום</p>
+            )}
+            {hasReportRange && (
+              <Button variant="ghost" size="sm" className="mt-1" onClick={() => changeReportRange({ from: '', to: '' })}>כל התקופה</Button>
+            )}
+          </div>
+
           {/* בחירת לקוח */}
           <div>
             <Label className="text-sm font-semibold">{isPurchase ? "בחר ספק" : "בחר לקוח"}</Label>
@@ -1808,7 +1854,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                   key={c.id}
                   type="button"
                   onClick={() => buildCustomerReport(c.id)}
-                  className={`px-3 py-2 rounded-xl border text-sm font-medium transition-colors ${reportData?.customer?.id === c.id ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-gray-700 border-gray-200 hover:border-gray-300'}`}
+                  className={`px-3 py-2 rounded-xl border text-sm font-medium transition-colors ${reportCustomerId === c.id ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-gray-700 border-gray-200 hover:border-gray-300'}`}
                 >
                   {c.name}
                 </button>
@@ -1816,7 +1862,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
               {shownReportParties.length === 0 && (
                 <span className="text-sm text-gray-500">
                   {(customers || []).length === 0 ? M.noParties
-                    : reportParties.length === 0 ? `אין ${isPurchase ? 'ספקים' : 'לקוחות'} עם תעודות בסטטוס שנבחר`
+                    : reportParties.length === 0 ? `אין ${isPurchase ? 'ספקים' : 'לקוחות'} עם תעודות בסטטוס${hasReportRange ? ' ובתאריכים שנבחרו' : ' שנבחר'}`
                     : 'לא נמצאו תוצאות לחיפוש'}
                 </span>
               )}
@@ -1864,6 +1910,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                     groups={reportData.groups}
                     productGroups={reportData.productGroups}
                     totals={reportData.totals}
+                    range={reportData.range}
                     farmName={currentFarm?.name}
                     mode={reportMode}
                     title={reportStatusText(reportData.statuses || ['open']).title}
