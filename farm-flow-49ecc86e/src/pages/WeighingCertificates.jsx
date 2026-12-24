@@ -82,6 +82,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
   const [currentFarm, setCurrentFarm] = useState(null);
   const [selectedCertificates, setSelectedCertificates] = useState(new Set());
   const [isBulkActionsOpen, setIsBulkActionsOpen] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState(null); // { done, total } בזמן פעולה מרוכזת
   const [selectMode, setSelectMode] = useState(false); // מצב בחירה מרובה בנייד
   const [bulkPriceOpen, setBulkPriceOpen] = useState(false); // עדכון מחירים לתעודות שסומנו
   // דוח תעודות פתוחות ללקוח
@@ -752,6 +753,18 @@ export default function WeighingCertificates({ mode = 'sale' }) {
     setSelectedCertificates(newSelected);
   };
 
+  // בחירה מרובה לפי הסינון: התעודות שמוצגות עכשיו ברשימה (בכל הימים)
+  const visibleCerts = Object.values(timelineData).flat();
+  const allVisibleSelected = visibleCerts.length > 0 && visibleCerts.every(c => selectedCertificates.has(c.id));
+  const visibleIds = new Set(visibleCerts.map(c => c.id));
+  // נבחרו לפני שהסינון השתנה ולא רואים אותן — פעולה מרוכזת חלה גם עליהן, לכן מציגים את זה
+  const hiddenSelected = Array.from(selectedCertificates).filter(id => !visibleIds.has(id)).length;
+  const hasFilters = Object.entries(filters).some(([k, v]) => v && v !== "all" && !(isPurchase && k === "payment"));
+  const toggleAllVisible = () => {
+    if (!allVisibleSelected && isMobile) setSelectMode(true);
+    handleSelectAll(visibleCerts, !allVisibleSelected);
+  };
+
   const handleSelectAll = (certsInGroup, isSelected) => {
     const newSelected = new Set(selectedCertificates);
     if (isSelected) {
@@ -796,11 +809,20 @@ export default function WeighingCertificates({ mode = 'sale' }) {
   // כל תעודה מטופלת בנפרד: כישלון באחת לא מסתיר את מה שכבר הצליח באחרות
   const runOnSelected = async (ids, action) => {
     const failed = [];
+    // השרת מגביל את מספר הבקשות בדקה — בבחירה גדולה ממתינים וממשיכים במקום להיכשל
+    const patient = async (id) => {
+      for (let attempt = 0; ; attempt++) {
+        try { return await action(id); }
+        catch (e) { if (e?.status !== 429 || attempt >= 6) throw e; await new Promise(res => setTimeout(res, 12000)); }
+      }
+    };
     for (let i = 0; i < ids.length; i += 5) {
+      setBulkProgress({ done: i, total: ids.length });
       const chunk = ids.slice(i, i + 5);
-      const results = await Promise.allSettled(chunk.map(action));
+      const results = await Promise.allSettled(chunk.map(patient));
       results.forEach((r, k) => { if (r.status === 'rejected') failed.push({ id: chunk[k], reason: r.reason?.message || 'שגיאה' }); });
     }
+    setBulkProgress(null);
     return { done: ids.length - failed.length, failed };
   };
 
@@ -849,7 +871,8 @@ export default function WeighingCertificates({ mode = 'sale' }) {
     const withPaid = deletable.filter(id => directPaid((certificates || []).find(c => c.id === id)));
     const paidSum = withPaid.reduce((s, id) => s + directPaid((certificates || []).find(c => c.id === id)), 0);
     const paidNote = withPaid.length ? `\n\nשים לב: על ${withPaid.length} מהן רשומים תשלומים בסך ₪${paidSum.toLocaleString()} (${withPaid.slice(0, 5).map(certLabel).join(', ')}${withPaid.length > 5 ? '…' : ''}). הם יימחקו איתן ולא יהיה אפשר לשחזר אותם.` : '';
-    if (!window.confirm(`האם אתה בטוח שברצונך למחוק ${deletable.length} תעודות? פעולה זו בלתי הפיכה.${lockedNote}${paidNote}`)) return;
+    const hiddenNote = hiddenSelected ? `\n${hiddenSelected} מהתעודות שנבחרו לא מוצגות בסינון הנוכחי.` : '';
+    if (!window.confirm(`האם אתה בטוח שברצונך למחוק ${deletable.length} תעודות? פעולה זו בלתי הפיכה.${hiddenNote}${lockedNote}${paidNote}`)) return;
 
     // 404 = כבר נמחקה (למשל בניסיון קודם או ממכשיר אחר) — התוצאה הרצויה הושגה
     const { done, failed } = await runOnSelected(deletable, id => WeighingCertificate.delete(id).catch(e => { if (e.status !== 404) throw e; }));
@@ -879,7 +902,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
                  {selectedCertificates.size > 0 && (
                    <DropdownMenu open={isBulkActionsOpen} onOpenChange={setIsBulkActionsOpen}>
                      <DropdownMenuTrigger asChild>
-                       <Button variant="outline">
+                       <Button variant="outline" disabled={!!bulkProgress}>
                          <CheckSquare className="w-4 h-4 ml-2" />
                          פעולות ({selectedCertificates.size})
                        </Button>
@@ -1291,6 +1314,34 @@ export default function WeighingCertificates({ mode = 'sale' }) {
         </Collapsible>
 
         {/* Timeline view */}
+        {!showSalesSummary && (visibleCerts.length > 0 || hiddenSelected > 0) && (!isMobile || selectMode || hasFilters) && (
+          <div className="rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-gray-800">
+            <div className="flex items-center justify-between gap-2">
+              <span className="min-w-0">
+                <span className="font-semibold">{visibleCerts.length} תעודות</span>
+                {hasFilters && " בסינון"}
+                <span className="text-gray-600"> · <bdi>₪{visibleCerts.reduce((t, c) => t + (Number(c.total_amount) || 0), 0).toLocaleString(undefined, { maximumFractionDigits: 0 })}</bdi></span>
+              </span>
+              <Button size="sm" variant={allVisibleSelected ? "outline" : "default"} className="h-10 shrink-0"
+                disabled={!!bulkProgress || visibleCerts.length === 0} onClick={toggleAllVisible}>
+                <CheckSquare className="w-4 h-4 ml-1.5" />
+                {allVisibleSelected ? "בטל בחירה" : `בחר את כולן (${visibleCerts.length})`}
+              </Button>
+            </div>
+            {hiddenSelected > 0 && (
+              <div className="mt-1 flex items-center justify-between gap-2 text-amber-800">
+                <span>{hiddenSelected} מהנבחרות לא מוצגות בסינון</span>
+                <button type="button" className="shrink-0 px-2 py-2 font-medium underline"
+                  onClick={() => setSelectedCertificates(prev => new Set(Array.from(prev).filter(id => visibleIds.has(id))))}>הסר אותן</button>
+              </div>
+            )}
+          </div>
+        )}
+        {bulkProgress && (
+          <div role="status" className="fixed inset-x-0 top-20 z-50 mx-auto flex w-fit items-center gap-2 rounded-full bg-gray-900 px-4 py-2 text-sm text-white shadow-lg">
+            <Loader2 className="w-4 h-4 animate-spin" />מעדכן {bulkProgress.done} מתוך {bulkProgress.total}
+          </div>
+        )}
         {!showSalesSummary && totalCount > 0 && (
           <div className="space-y-4">
             {Object.entries(timelineData).map(([dateKey, certs]) => (
@@ -1625,7 +1676,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button size="sm" variant="outline" className="h-10 px-3.5" title="שנה סטטוס"
-                  disabled={selectedCertificates.size === 0}>
+                  disabled={selectedCertificates.size === 0 || !!bulkProgress}>
                   <CheckCircle2 className="w-4 h-4" />
                 </Button>
               </DropdownMenuTrigger>
@@ -1636,7 +1687,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
               </DropdownMenuContent>
             </DropdownMenu>
             <Button size="sm" variant="outline" className="h-10 px-3.5 text-red-600" title="מחק"
-              disabled={selectedCertificates.size === 0} onClick={handleBulkDelete}>
+              disabled={selectedCertificates.size === 0 || !!bulkProgress} onClick={handleBulkDelete}>
               <Trash2 className="w-4 h-4" />
             </Button>
             <Button size="sm" variant="ghost" className="h-10 px-3" onClick={exitSelectMode} title="סגור">
