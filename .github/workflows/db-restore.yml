@@ -1,0 +1,48 @@
+# Temporary: restores missing customer payments from the nightly backup. Never merge.
+# This repository is public: print counts only.
+name: Temporary payment restore
+on:
+  push:
+    branches: [claude/bold-franklin-opq7yx]
+    paths: ['.github/workflows/db-restore.yml']
+permissions: {}
+env:
+  MODE: dry-run
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare with the backup
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          REMOTE: nitur@${{ secrets.VPS_HOST }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$KNOWN_HOSTS" >> ~/.ssh/known_hosts
+          W=/home/nitur/farm-flow-recovery/work-$GITHUB_RUN_ID
+          ssh -o BatchMode=yes "$REMOTE" "umask 077; mkdir -p $W; cat > $W/restore.js" < .github/recovery/restore.js
+          ssh -o BatchMode=yes "$REMOTE" bash -s -- "$W" "$MODE" <<'EOF'
+          set -euo pipefail
+          umask 077
+          W=$1; MODE=$2
+          pid=$(systemctl show -p MainPID --value farm-flow)
+          db=$(for f in /proc/$pid/fd/*; do readlink "$f" || true; done 2>/dev/null | grep -E '\.(db|sqlite3?)$' | sort -u || true)
+          [ -n "$db" ] || db=$(find /home/nitur/farm-flow/backend/data -maxdepth 1 -type f -name '*.db')
+          [ "$(printf '%s\n' "$db" | grep -c .)" = 1 ] || { echo "expected exactly one database file"; exit 1; }
+          gz=$(find /home/nitur -maxdepth 5 -type f \( -name '*.bak*' -o -name '*.db.gz' -o -iname '*backup*.db*' \) -newermt '2026-12-24 03:10' ! -newermt '2026-12-24 03:25' -not -path '*/node_modules/*' -not -path '*/farm-flow-recovery/*' 2>/dev/null || true)
+          [ "$(printf '%s\n' "$gz" | grep -c .)" = 1 ] || { echo "expected exactly one backup file"; exit 1; }
+          if gzip -t "$gz" 2>/dev/null; then gzip -dc "$gz" > "$W/backup.db"; else cp "$gz" "$W/backup.db"; fi
+          python3 - "$W/backup.db" <<'PY'
+          import sqlite3, sys
+          ok = sqlite3.connect(sys.argv[1]).execute("pragma integrity_check").fetchone()[0] == "ok"
+          print("backup integrity:", "ok" if ok else "FAILED"); sys.exit(not ok)
+          PY
+          args=(); [ "$MODE" != apply ] || args=(--apply)
+          node "$W/restore.js" "$db" "$W/backup.db" /home/nitur/farm-flow/backend "$W/before-restore.db" "${args[@]}"
+          curl -sf -o /dev/null http://127.0.0.1:3002/api/health && echo "app healthy"
+          rm "$W/backup.db"
+          EOF
