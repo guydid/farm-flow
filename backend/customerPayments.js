@@ -189,6 +189,26 @@ function makeCustomerPaymentsCore({ db, uuidv4, NOW }) {
     });
   }
 
+  // הסרת השיוך של תשלום מתעודה אחת. התשלום ושאר השיוכים נשארים; הסכום שהתפנה הופך לזכות ללקוח.
+  // לא עובר דרך updatePayment, כדי ששינוי בתעודה אחרת של אותו תשלום לא יחסום את ההסרה.
+  function unlinkCertificate(farmId, by, id, certId) {
+    const payment = getRow('customer_payments', id, farmId);
+    if (!payment) fail('תשלום לא נמצא', 404);
+    const cert = certId === OPENING ? null : getRow('weighing_certificates', certId, farmId);
+    const isLinked = (p) => p && p.customer_payment_id === id;
+    const rows = Array.isArray(cert?.payments) ? cert.payments : [];
+    const allocations = payment.allocations || [];
+    if (!rows.some(isLinked) && !allocations.some(a => a.certificate_id === certId)) fail('התשלום לא משויך לתעודה הזו', 404);
+    return tx(() => {
+      if (rows.some(isLinked)) writeData('weighing_certificates', cert.id, derivePayments({ ...cert, payments: rows.filter(p => !isLinked(p)) }));
+      const rest = allocations.filter(a => a.certificate_id !== certId);
+      const allocated = round2(rest.reduce((s, a) => s + round2(a.amount), 0));
+      const record = { ...payment, allocations: rest, allocated_amount: allocated, unallocated_amount: round2(round2(payment.amount) - allocated), updated_by: by || '' };
+      writeData('customer_payments', id, record);
+      return { ...record, updated_at: NOW() };
+    });
+  }
+
   // שחזור תשלום שבוטל, עם אותו מזהה ואותו שיוך. מה שכבר לא נכנס (תעודה נמחקה, הועברה ללקוח אחר או
   // נסגרה בינתיים) נשאר כזכות ללקוח ומוחזר ב-dropped. force: גם אם נרשם בינתיים תשלום זהה.
   function restorePayment(farmId, by, id, { force = false } = {}) {
@@ -241,7 +261,7 @@ function makeCustomerPaymentsCore({ db, uuidv4, NOW }) {
     });
   }
 
-  return { createPayment, updatePayment, setAllocations, deletePayment, restorePayment };
+  return { createPayment, updatePayment, setAllocations, deletePayment, restorePayment, unlinkCertificate };
 }
 
 function registerCustomerPaymentRoutes(app, deps) {
@@ -266,6 +286,7 @@ function registerCustomerPaymentRoutes(app, deps) {
   app.put('/api/customer-payments/:id/allocations', authMiddleware, wrap((ctx, req) => core.setAllocations(ctx.farmId, ctx.by, req.params.id, req.body?.allocations)));
   app.put('/api/customer-payments/:id', authMiddleware, wrap((ctx, req) => core.updatePayment(ctx.farmId, ctx.by, req.params.id, req.body || {})));
   app.delete('/api/customer-payments/:id', authMiddleware, wrap((ctx, req) => core.deletePayment(ctx.farmId, ctx.by, req.params.id)));
+  app.delete('/api/customer-payments/:id/allocations/:certId', authMiddleware, wrap((ctx, req) => core.unlinkCertificate(ctx.farmId, ctx.by, req.params.id, req.params.certId)));
   app.post('/api/customer-payments/:id/restore', authMiddleware, wrap((ctx, req) => core.restorePayment(ctx.farmId, ctx.by, req.params.id, { force: req.body?.force === true })));
   return core;
 }

@@ -11,7 +11,7 @@ import CustomerPaymentDialog, { METHOD_HE, money } from "./CustomerPaymentDialog
 
 const fmtDate = (d) => { try { return format(new Date(d), "dd/MM/yyyy"); } catch { return d || ""; } };
 
-export async function cancelCustomerPayment(payment, farmId) {
+async function cancelCustomerPayment(payment, farmId) {
   const n = (payment.allocations || []).length;
   if (!window.confirm(`לבטל את התשלום של ${money(payment.amount)} מ-${payment.customer_name || "הלקוח"}?\nהשיוך יוסר מ-${n} תעודות והיתרות שלהן יחזרו להיות פתוחות.\nאפשר לשחזר אחר כך מ"תשלומי לקוחות", בלשונית "מבוטלים".`)) return false;
   await apiFetch(`${BASE_URL}/customer-payments/${payment.id}?farm_id=${encodeURIComponent(farmId || "")}`, { method: "DELETE" });

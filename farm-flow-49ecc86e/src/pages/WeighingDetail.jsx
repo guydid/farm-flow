@@ -890,19 +890,6 @@ export default function WeighingDetail({ mode = 'sale' }) {
                 const fresh = await WeighingCertificate.get(safeCertificate.id).catch(() => null);
                 if (fresh) setCertificate(c => ({ ...(c || {}), payments: fresh.payments || [], paid_amount: fresh.paid_amount, balance_due: fresh.balance_due, payment_status: fresh.payment_status }));
               }}
-              onSaveManual={async (payments) => {
-                try {
-                  const saved = await WeighingCertificate.update(safeCertificate.id, { payments });
-                  setCertificate(c => ({ ...(c || {}), payments, ...(saved && typeof saved === 'object'
-                    ? { payments: saved.payments ?? payments, paid_amount: saved.paid_amount, balance_due: saved.balance_due, payment_status: saved.payment_status }
-                    : {}) }));
-                  toast({ title: "התשלומים עודכנו" });
-                } catch (error) {
-                  console.error("Failed to save payments:", error);
-                  toast({ title: "שגיאה בשמירת התשלום", description: error?.message, variant: "destructive" });
-                  throw error;
-                }
-              }}
             />
           )}
 

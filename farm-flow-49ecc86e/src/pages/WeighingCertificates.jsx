@@ -255,7 +255,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
   const handleDelete = async (certId) => {
       const cert = (certificates || []).find(c => c.id === certId);
       if (hasCustomerPayment(cert)) {
-          toast({ title: "לא ניתן למחוק", description: "לתעודה משויך תשלום לקוח. אפשר לבטל אותו ב\"תשלומי לקוחות\", ולשחזר משם אם צריך", variant: "destructive" });
+          toast({ title: "לא ניתן למחוק", description: "לתעודה משויך תשלום לקוח. פתח את התעודה ולחץ \"הסר שיוך\" ליד התשלום. התשלום עצמו יישמר", variant: "destructive" });
           return;
       }
       const paid = directPaid(cert);
@@ -842,7 +842,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
     const locked = ids.filter(id => hasCustomerPayment((certificates || []).find(c => c.id === id)));
     const deletable = ids.filter(id => !locked.includes(id));
     if (deletable.length === 0) {
-      toast({ title: "לא ניתן למחוק", description: "לתעודות שנבחרו משויך תשלום לקוח. אפשר לבטל אותו ב\"תשלומי לקוחות\", ולשחזר משם אם צריך", variant: "destructive" });
+      toast({ title: "לא ניתן למחוק", description: "לתעודות שנבחרו משויך תשלום לקוח. פתח את התעודה ולחץ \"הסר שיוך\" ליד התשלום. התשלום עצמו יישמר", variant: "destructive" });
       return;
     }
     const lockedNote = locked.length ? `\n${locked.length} תעודות לא יימחקו כי משויך אליהן תשלום לקוח: ${locked.slice(0, 5).map(certLabel).join(', ')}${locked.length > 5 ? '…' : ''}` : '';

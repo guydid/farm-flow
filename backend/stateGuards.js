@@ -140,7 +140,7 @@ function makeStateGuards({ procurement, NOW }) {
       throw new GuardError(400, `החיוב כלול בחשבונית ${data.invoice_no || ''} — בטל את החשבונית קודם`.replace('  ', ' '));
     }
     if (entity === 'weighing_certificates' && (Array.isArray(data.payments) ? data.payments : []).some(p => p && p.customer_payment_id)) {
-      throw new GuardError(400, 'לתעודה משויך תשלום לקוח — בטל את התשלום קודם');
+      throw new GuardError(400, 'לתעודה משויך תשלום לקוח — הסר קודם את השיוך מתוך התעודה');
     }
     if (entity === 'order_items' || entity === 'delivery_note_items') {
       throw new GuardError(400, 'שורות הזמנה / תעודה נערכות מתוך ההזמנה או התעודה');

@@ -3,12 +3,11 @@ import { format } from "date-fns";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Wallet, Plus, Trash2, Loader2, Link2 } from "lucide-react";
-import { CustomerPayment } from "@/entities/all";
+import { Wallet, Plus, Loader2, Link2, Unlink } from "lucide-react";
+import { apiFetch, BASE_URL } from "@/api/localClient";
 import { useToast } from "@/components/ui/use-toast";
 import { paymentSummary } from "./payments";
 import CustomerPaymentDialog, { METHOD_HE, money } from "./CustomerPaymentDialog";
-import { cancelCustomerPayment } from "./CustomerPaymentsHistory";
 
 export { paymentSummary };
 
@@ -35,26 +34,24 @@ const fmtDate = (d) => { try { return format(new Date(d), "dd/MM/yyyy"); } catch
  * מצב התשלום של תעודת שקילה. התשלום עצמו נרשם כ"תשלום לקוח" (CustomerPaymentDialog) שמסמן אילו
  * תעודות הוא סוגר — הכפתור כאן פותח אותו עם הלקוח והתעודה הזו מסומנת מראש.
  *   onChanged()      — לרענון התעודה אחרי רישום/ביטול
- *   onSaveManual(p)  — מחיקת תשלום ישן שנרשם ישירות על התעודה (לפני "תשלום לקוח")
+ * אין כאן מחיקת תשלום: אפשר רק להסיר שיוך. ביטול תשלום נעשה מ"תשלומי לקוחות", ומשם גם משחזרים.
  */
-export default function CertificatePaymentsCard({ certificate, farmId, customers, onChanged, onSaveManual }) {
+export default function CertificatePaymentsCard({ certificate, farmId, customers, onChanged }) {
   const { toast } = useToast();
   const { payments, total, paid, balance, status } = paymentSummary(certificate);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [busyId, setBusyId] = useState(null);
 
-  const removeEntry = async (p) => {
+  // מסיר את השיוך לתעודה הזו בלבד — התשלום נשאר, והסכום הופך לזכות ללקוח
+  const unlinkEntry = async (p) => {
+    if (!window.confirm(`להסיר את השיוך של ${money(p.amount)} מהתעודה?\nהתשלום עצמו לא יימחק. הסכום יישמר כזכות ללקוח, ואפשר לשייך אותו לתעודה אחרת דרך "תשלומי לקוחות", בעריכת התשלום.`)) return;
     setBusyId(p.id);
     try {
-      if (p.customer_payment_id) {
-        const rec = await CustomerPayment.get(p.customer_payment_id).catch(() => null);
-        if (!rec) throw new Error("תשלום הלקוח לא נמצא");
-        if (await cancelCustomerPayment(rec, farmId)) { toast({ title: "התשלום בוטל" }); onChanged?.(); }
-      } else if (window.confirm(`למחוק תשלום של ${money(p.amount)}?`)) {
-        await onSaveManual(payments.filter(x => x.id !== p.id));
-      }
+      await apiFetch(`${BASE_URL}/customer-payments/${p.customer_payment_id}/allocations/${certificate.id}?farm_id=${encodeURIComponent(farmId || "")}`, { method: "DELETE" });
+      toast({ title: "השיוך הוסר, התשלום נשמר" });
+      onChanged?.();
     } catch (e) {
-      toast({ title: "שגיאה", description: e?.message, variant: "destructive" });
+      toast({ title: "הסרת השיוך נכשלה", description: e?.message, variant: "destructive" });
     } finally {
       setBusyId(null);
     }
@@ -120,10 +117,12 @@ export default function CertificatePaymentsCard({ certificate, farmId, customers
                     {p.notes ? ` · ${p.notes}` : ""}
                   </div>
                 </div>
-                <Button variant="ghost" size="icon" aria-label={p.customer_payment_id ? "בטל תשלום לקוח" : "מחק תשלום"} className="h-9 w-9 text-gray-400 hover:text-red-600"
-                  disabled={!!busyId} onClick={() => removeEntry(p)}>
-                  {busyId === p.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
-                </Button>
+                {p.customer_payment_id && (
+                  <Button variant="outline" size="sm" className="h-10 px-2.5 shrink-0" disabled={!!busyId} onClick={() => unlinkEntry(p)}
+                    title="מסיר את התשלום מהתעודה הזו בלי למחוק אותו">
+                    {busyId === p.id ? <Loader2 className="w-4 h-4 ml-1 animate-spin" /> : <Unlink className="w-4 h-4 ml-1" />}הסר שיוך
+                  </Button>
+                )}
               </li>
             ))}
           </ul>
