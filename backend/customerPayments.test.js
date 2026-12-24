@@ -147,3 +147,75 @@ test('עריכת תשלום: השדות מתעדכנים גם בתעודות, ו
   core.updatePayment(FARM, 't', p.id, { amount: 900, allocations: [{ certificate_id: 'c1', amount: 900 }] });
   assert.equal(cert('c1').balance_due, 100);
 });
+
+const count = (db, type) => db.prepare('SELECT COUNT(*) n FROM entities WHERE entity_type = ?').get(type).n;
+
+test('תשלום שבוטל עובר למבוטלים, ושחזור מחזיר אותו עם אותו מזהה ואותן יתרות', () => {
+  const { core, cert, db } = setup();
+  const p = core.createPayment(FARM, 't', { customer_id: 'cus-1', amount: 1300, date: '2026-11-20', method: 'check', reference: '77', allocations: [{ certificate_id: 'c1', amount: 1000 }, { certificate_id: 'c2', amount: 200 }] });
+  core.deletePayment(FARM, 'mb', p.id);
+  assert.deepEqual([count(db, 'customer_payments'), count(db, 'cancelled_customer_payments')], [0, 1]);
+  assert.throws(() => core.restorePayment(OTHER, 't', p.id), /לא נמצא/);
+  const r = core.restorePayment(FARM, 't', p.id);
+  assert.equal(r.id, p.id);
+  assert.deepEqual([r.dropped, r.unallocated_amount, r.reference, r.cancelled_at], [[], 100, '77', undefined]);
+  assert.deepEqual([count(db, 'customer_payments'), count(db, 'cancelled_customer_payments')], [1, 0]);
+  assert.deepEqual([cert('c1').payment_status, cert('c2').balance_due], ['paid', 200]);
+  assert.equal(cert('c1').payments[0].customer_payment_id, p.id);
+  core.deletePayment(FARM, 't', p.id); // אפשר לבטל ולשחזר שוב
+  core.restorePayment(FARM, 't', p.id);
+  assert.equal(cert('c1').payments.length, 1);
+});
+
+test('שחזור כשתעודה נמחקה או נסגרה בינתיים: ההפרש נשאר כזכות', () => {
+  const { core, cert, db } = setup();
+  const p = core.createPayment(FARM, 't', { customer_id: 'cus-1', amount: 1300, date: '2026-11-20', allocations: [{ certificate_id: 'c1', amount: 1000 }, { certificate_id: 'c2', amount: 300 }] });
+  core.deletePayment(FARM, 't', p.id);
+  db.prepare("DELETE FROM entities WHERE id = 'c1'").run();
+  core.createPayment(FARM, 't', { customer_id: 'cus-1', amount: 250, date: '2026-11-21', allocations: [{ certificate_id: 'c2', amount: 250 }] });
+  const r = core.restorePayment(FARM, 't', p.id);
+  assert.deepEqual([r.allocated_amount, r.unallocated_amount], [150, 1150]);
+  assert.deepEqual(r.dropped.map(d => [d.certificate_id, d.amount]), [['c1', 1000], ['c2', 150]]);
+  assert.equal(cert('c2').balance_due, 0);
+});
+
+test('שחזור נעצר אם נרשם בינתיים תשלום זהה, אלא אם אישרו', () => {
+  const { core, db } = setup();
+  const body = { customer_id: 'cus-1', amount: 300, date: '2026-11-20', allocations: [{ certificate_id: 'c1', amount: 300 }] };
+  const p = core.createPayment(FARM, 't', body);
+  core.deletePayment(FARM, 't', p.id);
+  core.createPayment(FARM, 't', body);
+  assert.throws(() => core.restorePayment(FARM, 't', p.id), e => e.status === 409 && e.code === 'possible_duplicate');
+  assert.equal(count(db, 'cancelled_customer_payments'), 1);
+  core.restorePayment(FARM, 't', p.id, { force: true });
+  assert.equal(count(db, 'customer_payments'), 2);
+});
+
+test('שחזור תשלום מול יתרת פתיחה, ורשימת המבוטלים חסומה לכתיבה ישירה', () => {
+  const { core, db } = setup();
+  db.prepare("UPDATE entities SET data = ? WHERE id = 'cus-1'").run(JSON.stringify({ name: 'לקוח א', opening_balance: 400 }));
+  const p = core.createPayment(FARM, 't', { customer_id: 'cus-1', amount: 400, date: '2026-11-20', allocations: [{ certificate_id: OPENING, amount: 400 }] });
+  core.deletePayment(FARM, 't', p.id);
+  assert.deepEqual(core.restorePayment(FARM, 't', p.id).allocations.map(a => [a.certificate_id, a.amount]), [[OPENING, 400]]);
+  const g = makeStateGuards({ procurement: null, NOW: () => '2026-11-29T08:00:00.000Z' });
+  assert.throws(() => g.onDelete('cancelled_customer_payments', { farm_id: FARM }, {}, { via: 'rest' }), /תשלום לקוח/);
+});
+
+test('הסרת שיוך מתעודה אחת: התשלום נשאר, הסכום הופך לזכות, ואפשר לשייך מחדש', () => {
+  const { core, cert, db } = setup();
+  const p = core.createPayment(FARM, 't', { customer_id: 'cus-1', amount: 1200, date: '2026-11-20', allocations: [{ certificate_id: 'c1', amount: 1000 }, { certificate_id: 'c2', amount: 200 }] });
+  // מחיר של תעודה אחרת ירד בינתיים — לא אמור לחסום
+  db.prepare("UPDATE entities SET data = json_set(data, '$.total_amount', 150) WHERE id = 'c2'").run();
+  const r = core.unlinkCertificate(FARM, 't', p.id, 'c1');
+  assert.deepEqual([r.amount, r.allocated_amount, r.unallocated_amount], [1200, 200, 1000]);
+  assert.deepEqual(r.allocations.map(a => a.certificate_id), ['c2']);
+  assert.deepEqual([cert('c1').payments, cert('c1').balance_due, cert('c1').payment_status], [[], 1000, 'unpaid']);
+  assert.deepEqual(cert('c2').payments.map(x => x.amount), [100, 200]);
+  assert.equal(count(db, 'customer_payments'), 1);
+  assert.throws(() => core.unlinkCertificate(FARM, 't', p.id, 'c1'), e => e.status === 404);
+  assert.throws(() => core.unlinkCertificate(OTHER, 't', p.id, 'c2'), e => e.status === 404);
+  core.unlinkCertificate(FARM, 't', p.id, 'c2');
+  assert.deepEqual(cert('c2').payments.map(x => x.id), ['own']);
+  core.setAllocations(FARM, 't', p.id, [{ certificate_id: 'c1', amount: 1000 }]);
+  assert.equal(cert('c1').payment_status, 'paid');
+});

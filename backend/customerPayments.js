@@ -4,7 +4,9 @@
 // לכל שיוך נוספת שורה ב-payments[] של התעודה עם customer_payment_id, והשדות הנגזרים
 // (paid_amount / balance_due / payment_status) מחושבים מחדש (stateGuards.derivePayments).
 // שיוך חלקי אפשרי (התעודה האחרונה נסגרת חלקית); סכום שלא שויך נשמר כ-unallocated (זכות ללקוח).
-// אפשר לשנות את השיוך אחר כך (PUT /:id/allocations). ביטול התשלום מסיר את השורות מכל התעודות. הכל בטרנזקציה אחת.
+// אפשר לשנות את השיוך אחר כך (PUT /:id/allocations). ביטול התשלום מסיר את השורות מכל התעודות ומעביר את
+// הרשומה ל-cancelled_customer_payments (סוג נפרד — כך שום סיכום לא סופר אותה בטעות); POST /:id/restore מחזיר.
+// הכל בטרנזקציה אחת.
 // הראוטים הגנריים (/api/customer_payments) חסומים לכתיבה ב-stateGuards.
 
 const { derivePayments } = require('./stateGuards');
@@ -178,12 +180,88 @@ function makeCustomerPaymentsCore({ db, uuidv4, NOW }) {
         writeData('weighing_certificates', cert.id, derivePayments({ ...cert, payments: after }));
         touched++;
       }
+      const { id: _id, farm_id: _farm, created_at: createdAt, updated_at: _updated, ...data } = payment;
+      const now = NOW();
+      db.prepare('INSERT INTO entities (id, entity_type, farm_id, data, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(id, 'cancelled_customer_payments', farmId, JSON.stringify({ ...data, cancelled_at: now, cancelled_by: by || '' }), createdAt || now, now);
       db.prepare("DELETE FROM entities WHERE entity_type = 'customer_payments' AND id = ? AND farm_id = ?").run(id, farmId);
       return { ok: true, id, certificates_updated: touched, deleted_by: by || '' };
     });
   }
 
-  return { createPayment, updatePayment, setAllocations, deletePayment };
+  // הסרת השיוך של תשלום מתעודה אחת. התשלום ושאר השיוכים נשארים; הסכום שהתפנה הופך לזכות ללקוח.
+  // לא עובר דרך updatePayment, כדי ששינוי בתעודה אחרת של אותו תשלום לא יחסום את ההסרה.
+  function unlinkCertificate(farmId, by, id, certId) {
+    const payment = getRow('customer_payments', id, farmId);
+    if (!payment) fail('תשלום לא נמצא', 404);
+    const cert = certId === OPENING ? null : getRow('weighing_certificates', certId, farmId);
+    const isLinked = (p) => p && p.customer_payment_id === id;
+    const rows = Array.isArray(cert?.payments) ? cert.payments : [];
+    const allocations = payment.allocations || [];
+    if (!rows.some(isLinked) && !allocations.some(a => a.certificate_id === certId)) fail('התשלום לא משויך לתעודה הזו', 404);
+    return tx(() => {
+      if (rows.some(isLinked)) writeData('weighing_certificates', cert.id, derivePayments({ ...cert, payments: rows.filter(p => !isLinked(p)) }));
+      const rest = allocations.filter(a => a.certificate_id !== certId);
+      const allocated = round2(rest.reduce((s, a) => s + round2(a.amount), 0));
+      const record = { ...payment, allocations: rest, allocated_amount: allocated, unallocated_amount: round2(round2(payment.amount) - allocated), updated_by: by || '' };
+      writeData('customer_payments', id, record);
+      return { ...record, updated_at: NOW() };
+    });
+  }
+
+  // שחזור תשלום שבוטל, עם אותו מזהה ואותו שיוך. מה שכבר לא נכנס (תעודה נמחקה, הועברה ללקוח אחר או
+  // נסגרה בינתיים) נשאר כזכות ללקוח ומוחזר ב-dropped. force: גם אם נרשם בינתיים תשלום זהה.
+  function restorePayment(farmId, by, id, { force = false } = {}) {
+    const cancelled = getRow('cancelled_customer_payments', id, farmId);
+    if (!cancelled) fail('התשלום לא נמצא ברשימת המבוטלים', 404);
+    const customer = getRow('customers', cancelled.customer_id, farmId);
+    if (!customer) fail('הלקוח של התשלום נמחק, ולכן אי אפשר לשחזר אותו');
+    if (!force) {
+      const twin = db.prepare(`SELECT * FROM entities WHERE entity_type = 'customer_payments' AND farm_id = ? AND data LIKE ?`).all(farmId, `%${customer.id}%`).map(parse)
+        .find(p => p.customer_id === customer.id && p.date === cancelled.date && round2(p.amount) === round2(cancelled.amount));
+      if (twin) throw Object.assign(new Error('כבר רשום ללקוח תשלום באותו סכום ובאותו תאריך'), { status: 409, code: 'possible_duplicate' });
+    }
+    return tx(() => {
+      const wanted = [], dropped = [];
+      for (const a of cancelled.allocations || []) {
+        const amount = round2(a.amount);
+        let room = 0;
+        if (a.certificate_id === OPENING) room = openingRemaining(farmId, customer, null);
+        else {
+          const cert = getRow('weighing_certificates', a.certificate_id, farmId);
+          if (cert && cert.customer_id === customer.id) room = Math.max(0, round2(derivePayments({ ...cert }).balance_due));
+        }
+        const fits = round2(Math.min(amount, room));
+        if (fits > 0) wanted.push({ certificate_id: a.certificate_id, amount: fits });
+        if (fits < amount) dropped.push({ certificate_id: a.certificate_id, certificate_number: a.certificate_number, amount: round2(amount - fits) });
+      }
+      const allocations = validateAllocations(farmId, customer.id, wanted, null);
+      const allocated = round2(allocations.reduce((s, a) => s + a.amount, 0));
+      const { id: _id, farm_id: _farm, created_at: createdAt, updated_at: _updated, cancelled_at: _at, cancelled_by: _by, ...data } = cancelled;
+      const now = NOW();
+      const record = {
+        ...data, customer_name: customer.name || data.customer_name || '',
+        allocations: allocations.map(a => ({ certificate_id: a.cert.id, certificate_number: a.cert.opening ? 'יתרת פתיחה' : certNo(a.cert), date: a.cert.date || null, amount: a.amount })),
+        allocated_amount: allocated, unallocated_amount: round2(round2(data.amount) - allocated),
+        restored_at: now, restored_by: by || '',
+      };
+      db.prepare('INSERT INTO entities (id, entity_type, farm_id, data, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(id, 'customer_payments', farmId, JSON.stringify(record), createdAt || now, now);
+      for (const a of allocations) {
+        if (a.cert.opening) continue;
+        writeData('weighing_certificates', a.cert.id, derivePayments({
+          ...a.cert,
+          payments: [...(Array.isArray(a.cert.payments) ? a.cert.payments : []), {
+            id: uuidv4(), customer_payment_id: id, date: data.date, amount: a.amount, method: data.method,
+            reference: data.reference || '', notes: data.notes || '', created_at: now, created_by: data.created_by || by || '',
+          }],
+        }));
+      }
+      db.prepare("DELETE FROM entities WHERE entity_type = 'cancelled_customer_payments' AND id = ? AND farm_id = ?").run(id, farmId);
+      return { ...record, id, farm_id: farmId, created_at: createdAt || now, updated_at: now, dropped };
+    });
+  }
+
+  return { createPayment, updatePayment, setAllocations, deletePayment, restorePayment, unlinkCertificate };
 }
 
 function registerCustomerPaymentRoutes(app, deps) {
@@ -202,12 +280,14 @@ function registerCustomerPaymentRoutes(app, deps) {
     const ctx = ctxOf(req, res);
     if (!ctx) return;
     try { res.json(fn(ctx, req)); }
-    catch (e) { if (e.status) return res.status(e.status).json({ error: e.message }); console.error('[customer-payments]', req.method, req.path, e); res.status(500).json({ error: 'Server error' }); }
+    catch (e) { if (e.status) return res.status(e.status).json({ error: e.message, ...(e.code ? { code: e.code } : {}) }); console.error('[customer-payments]', req.method, req.path, e); res.status(500).json({ error: 'Server error' }); }
   };
   app.post('/api/customer-payments', authMiddleware, wrap((ctx, req) => core.createPayment(ctx.farmId, ctx.by, req.body || {})));
   app.put('/api/customer-payments/:id/allocations', authMiddleware, wrap((ctx, req) => core.setAllocations(ctx.farmId, ctx.by, req.params.id, req.body?.allocations)));
   app.put('/api/customer-payments/:id', authMiddleware, wrap((ctx, req) => core.updatePayment(ctx.farmId, ctx.by, req.params.id, req.body || {})));
   app.delete('/api/customer-payments/:id', authMiddleware, wrap((ctx, req) => core.deletePayment(ctx.farmId, ctx.by, req.params.id)));
+  app.delete('/api/customer-payments/:id/allocations/:certId', authMiddleware, wrap((ctx, req) => core.unlinkCertificate(ctx.farmId, ctx.by, req.params.id, req.params.certId)));
+  app.post('/api/customer-payments/:id/restore', authMiddleware, wrap((ctx, req) => core.restorePayment(ctx.farmId, ctx.by, req.params.id, { force: req.body?.force === true })));
   return core;
 }
 

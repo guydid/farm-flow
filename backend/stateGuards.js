@@ -58,7 +58,7 @@ function makeStateGuards({ procurement, NOW }) {
   function common(entity, { isAdmin, via }) {
     if (ADMIN_ONLY.has(entity) && !isAdmin) throw new GuardError(403, 'מצב המנוי נקבע ע"י מנהל המערכת');
     if (LOCKED.has(entity)) throw new GuardError(400, 'חשבוניות שכירות מופקות, משולמות ומבוטלות רק ממסך השכירויות');
-    if (entity === 'customer_payments') throw new GuardError(400, CUSTOMER_PAYMENT_LOCKED);
+    if (entity === 'customer_payments' || entity === 'cancelled_customer_payments') throw new GuardError(400, CUSTOMER_PAYMENT_LOCKED);
     if (PROCUREMENT.has(entity) && via === 'rest') throw new GuardError(400, 'הזמנות ותעודות משלוח מתעדכנות דרך /api/procurement');
   }
 
@@ -140,7 +140,7 @@ function makeStateGuards({ procurement, NOW }) {
       throw new GuardError(400, `החיוב כלול בחשבונית ${data.invoice_no || ''} — בטל את החשבונית קודם`.replace('  ', ' '));
     }
     if (entity === 'weighing_certificates' && (Array.isArray(data.payments) ? data.payments : []).some(p => p && p.customer_payment_id)) {
-      throw new GuardError(400, 'לתעודה משויך תשלום לקוח — בטל את התשלום קודם');
+      throw new GuardError(400, 'לתעודה משויך תשלום לקוח — הסר קודם את השיוך מתוך התעודה');
     }
     if (entity === 'order_items' || entity === 'delivery_note_items') {
       throw new GuardError(400, 'שורות הזמנה / תעודה נערכות מתוך ההזמנה או התעודה');

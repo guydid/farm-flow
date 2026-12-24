@@ -6,7 +6,7 @@ const WRITERS = ['owner', 'manager', 'worker'];
 // Staff and money records — not readable with the viewer role
 const VIEWER_HIDDEN = new Set([
   'employees', 'employee_events', 'employee_logs', 'clock_workers', 'attendance_records', 'temp_worker_groups',
-  'invoices', 'expenses', 'payments', 'customer_payments',
+  'invoices', 'expenses', 'payments', 'customer_payments', 'cancelled_customer_payments',
   'leases', 'lease_payments', 'lease_invoices', 'meter_readings',
 ]);
 
