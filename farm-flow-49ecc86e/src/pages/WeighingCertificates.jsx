@@ -255,7 +255,7 @@ export default function WeighingCertificates({ mode = 'sale' }) {
               toast({ title: "הצלחה", description: "התעודה נמחקה" });
               loadData();
           } catch(e) {
-              toast({ title: "שגיאה", description: "מחיקת התעודה נכשלה", variant: "destructive" });
+              toast({ title: "מחיקת התעודה נכשלה", description: e.message, variant: "destructive" });
           }
       }
   };
@@ -777,31 +777,47 @@ export default function WeighingCertificates({ mode = 'sale' }) {
   };
   const cancelLongPress = () => clearTimeout(longPressRef.current.timer);
 
+  const certLabel = (id) => {
+    const cert = (certificates || []).find(c => c.id === id);
+    return `#${(isPurchase && cert?.reference_number) || String(id).slice(-5)}`;
+  };
+
+  // כל תעודה מטופלת בנפרד: כישלון באחת לא מסתיר את מה שכבר הצליח באחרות
+  const runOnSelected = async (ids, action) => {
+    const failed = [];
+    for (let i = 0; i < ids.length; i += 5) {
+      const chunk = ids.slice(i, i + 5);
+      const results = await Promise.allSettled(chunk.map(action));
+      results.forEach((r, k) => { if (r.status === 'rejected') failed.push({ id: chunk[k], reason: r.reason?.message || 'שגיאה' }); });
+    }
+    return { done: ids.length - failed.length, failed };
+  };
+
+  // רק מה שנכשל נשאר מסומן, והרשימה נטענת מחדש בכל מקרה
+  const finishBulk = (done, failed, successText, failTitle) => {
+    if (failed.length) {
+      const reasons = [...new Set(failed.map(f => f.reason))].map(reason => {
+        const labels = failed.filter(f => f.reason === reason).map(f => certLabel(f.id));
+        return `${labels.slice(0, 5).join(', ')}${labels.length > 5 ? ` ועוד ${labels.length - 5}` : ''}: ${reason}`;
+      });
+      toast({ title: done ? `${successText}, ${failed.length} נכשלו` : failTitle, description: reasons.join(' · '), variant: "destructive" });
+      setSelectedCertificates(new Set(failed.map(f => f.id)));
+    } else {
+      toast({ title: "הצלחה", description: successText });
+      exitSelectMode();
+    }
+    setIsBulkActionsOpen(false);
+    loadData();
+  };
+
   const handleBulkStatusChange = async (newStatus) => {
     if (selectedCertificates.size === 0) {
       toast({ title: "שגיאה", description: "לא נבחרו תעודות", variant: "destructive" });
       return;
     }
 
-    try {
-      const promises = Array.from(selectedCertificates).map(certId => 
-        WeighingCertificate.update(certId, { status: newStatus })
-      );
-      
-      await Promise.all(promises);
-      
-      toast({ 
-        title: "הצלחה", 
-        description: `${selectedCertificates.size} תעודות עודכנו לסטטוס: ${translateStatus(newStatus)}` 
-      });
-      
-      setSelectedCertificates(new Set());
-      setIsBulkActionsOpen(false);
-      loadData();
-    } catch (error) {
-      console.error("Error updating certificates status:", error);
-      toast({ title: "שגיאה", description: "עדכון הסטטוס נכשל", variant: "destructive" });
-    }
+    const { done, failed } = await runOnSelected(Array.from(selectedCertificates), id => WeighingCertificate.update(id, { status: newStatus }));
+    finishBulk(done, failed, `${done} תעודות עודכנו לסטטוס: ${translateStatus(newStatus)}`, "עדכון הסטטוס נכשל");
   };
 
   const handleBulkDelete = async () => {
@@ -810,27 +826,20 @@ export default function WeighingCertificates({ mode = 'sale' }) {
       return;
     }
 
-    if (window.confirm(`האם אתה בטוח שברצונך למחוק ${selectedCertificates.size} תעודות? פעולה זו בלתי הפיכה.`)) {
-      try {
-        const promises = Array.from(selectedCertificates).map(certId => 
-          WeighingCertificate.delete(certId)
-        );
-        
-        await Promise.all(promises);
-        
-        toast({ 
-          title: "הצלחה", 
-          description: `${selectedCertificates.size} תעודות נמחקו` 
-        });
-        
-        setSelectedCertificates(new Set());
-        setIsBulkActionsOpen(false);
-        loadData();
-      } catch (error) {
-        console.error("Error deleting certificates:", error);
-        toast({ title: "שגיאה", description: "מחיקת התעודות נכשלה", variant: "destructive" });
-      }
+    // תעודה שמשויך אליה תשלום לקוח חסומה למחיקה בשרת — מדלגים עליה ואומרים מראש
+    const ids = Array.from(selectedCertificates);
+    const locked = ids.filter(id => (certificates || []).find(c => c.id === id)?.payments?.some(p => p?.customer_payment_id));
+    const deletable = ids.filter(id => !locked.includes(id));
+    if (deletable.length === 0) {
+      toast({ title: "לא ניתן למחוק", description: "לתעודות שנבחרו משויך תשלום לקוח. בטל את התשלום קודם", variant: "destructive" });
+      return;
     }
+    const lockedNote = locked.length ? `\n${locked.length} תעודות לא יימחקו כי משויך אליהן תשלום לקוח: ${locked.slice(0, 5).map(certLabel).join(', ')}${locked.length > 5 ? '…' : ''}` : '';
+    if (!window.confirm(`האם אתה בטוח שברצונך למחוק ${deletable.length} תעודות? פעולה זו בלתי הפיכה.${lockedNote}`)) return;
+
+    // 404 = כבר נמחקה (למשל בניסיון קודם או ממכשיר אחר) — התוצאה הרצויה הושגה
+    const { done, failed } = await runOnSelected(deletable, id => WeighingCertificate.delete(id).catch(e => { if (e.status !== 404) throw e; }));
+    finishBulk(done, failed, `${done} תעודות נמחקו`, "מחיקת התעודות נכשלה");
   };
 
   return (

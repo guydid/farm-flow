@@ -134,7 +134,8 @@ function toast({ ...props }) {
     },
   });
 
-  setTimeout(dismiss, 2000);
+  // שגיאה עם פירוט נשארת מספיק זמן כדי לקרוא אותה
+  setTimeout(dismiss, props.variant === "destructive" && props.description ? 7000 : 2000);
 
   return {
     id,
