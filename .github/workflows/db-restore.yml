@@ -7,7 +7,7 @@ on:
     paths: ['.github/workflows/db-restore.yml']
 permissions: {}
 env:
-  MODE: apply
+  MODE: dry-run
 jobs:
   restore:
     runs-on: ubuntu-latest
