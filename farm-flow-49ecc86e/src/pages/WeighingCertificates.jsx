@@ -59,6 +59,10 @@ const LIST_MODES = {
   },
 };
 
+const hasCustomerPayment = (cert) => !!cert?.payments?.some(p => p?.customer_payment_id);
+// תשלומים שנרשמו ישירות על התעודה (לא דרך "תשלום לקוח") — נמחקים יחד איתה
+const directPaid = (cert) => Math.round((cert?.payments || []).reduce((s, p) => s + (p && !p.customer_payment_id ? Number(p.amount) || 0 : 0), 0) * 100) / 100;
+
 export default function WeighingCertificates({ mode = 'sale' }) {
   const M = LIST_MODES[mode] || LIST_MODES.sale;
   const isPurchase = mode === 'purchase';
@@ -249,7 +253,14 @@ export default function WeighingCertificates({ mode = 'sale' }) {
   };
   
   const handleDelete = async (certId) => {
-      if (window.confirm("פעולה זו תמחק את התעודה וכל הנתונים המשוייכים אליה. האם אתה בטוח?")) {
+      const cert = (certificates || []).find(c => c.id === certId);
+      if (hasCustomerPayment(cert)) {
+          toast({ title: "לא ניתן למחוק", description: "לתעודה משויך תשלום לקוח. אפשר לבטל אותו ב\"תשלומי לקוחות\", ולשחזר משם אם צריך", variant: "destructive" });
+          return;
+      }
+      const paid = directPaid(cert);
+      const paidNote = paid ? `\n\nשים לב: רשום על התעודה תשלום של ₪${paid.toLocaleString()}. הוא יימחק איתה ולא יהיה אפשר לשחזר אותו.` : "";
+      if (window.confirm(`פעולה זו תמחק את התעודה וכל הנתונים המשוייכים אליה. האם אתה בטוח?${paidNote}`)) {
           try {
               await WeighingCertificate.delete(certId);
               toast({ title: "הצלחה", description: "התעודה נמחקה" });
@@ -828,14 +839,17 @@ export default function WeighingCertificates({ mode = 'sale' }) {
 
     // תעודה שמשויך אליה תשלום לקוח חסומה למחיקה בשרת — מדלגים עליה ואומרים מראש
     const ids = Array.from(selectedCertificates);
-    const locked = ids.filter(id => (certificates || []).find(c => c.id === id)?.payments?.some(p => p?.customer_payment_id));
+    const locked = ids.filter(id => hasCustomerPayment((certificates || []).find(c => c.id === id)));
     const deletable = ids.filter(id => !locked.includes(id));
     if (deletable.length === 0) {
-      toast({ title: "לא ניתן למחוק", description: "לתעודות שנבחרו משויך תשלום לקוח. בטל את התשלום קודם", variant: "destructive" });
+      toast({ title: "לא ניתן למחוק", description: "לתעודות שנבחרו משויך תשלום לקוח. אפשר לבטל אותו ב\"תשלומי לקוחות\", ולשחזר משם אם צריך", variant: "destructive" });
       return;
     }
     const lockedNote = locked.length ? `\n${locked.length} תעודות לא יימחקו כי משויך אליהן תשלום לקוח: ${locked.slice(0, 5).map(certLabel).join(', ')}${locked.length > 5 ? '…' : ''}` : '';
-    if (!window.confirm(`האם אתה בטוח שברצונך למחוק ${deletable.length} תעודות? פעולה זו בלתי הפיכה.${lockedNote}`)) return;
+    const withPaid = deletable.filter(id => directPaid((certificates || []).find(c => c.id === id)));
+    const paidSum = withPaid.reduce((s, id) => s + directPaid((certificates || []).find(c => c.id === id)), 0);
+    const paidNote = withPaid.length ? `\n\nשים לב: על ${withPaid.length} מהן רשומים תשלומים בסך ₪${paidSum.toLocaleString()} (${withPaid.slice(0, 5).map(certLabel).join(', ')}${withPaid.length > 5 ? '…' : ''}). הם יימחקו איתן ולא יהיה אפשר לשחזר אותם.` : '';
+    if (!window.confirm(`האם אתה בטוח שברצונך למחוק ${deletable.length} תעודות? פעולה זו בלתי הפיכה.${lockedNote}${paidNote}`)) return;
 
     // 404 = כבר נמחקה (למשל בניסיון קודם או ממכשיר אחר) — התוצאה הרצויה הושגה
     const { done, failed } = await runOnSelected(deletable, id => WeighingCertificate.delete(id).catch(e => { if (e.status !== 404) throw e; }));
