@@ -11,6 +11,8 @@ import { DateInput } from "@/components/ui/date-input";
 import { Plus, Edit, Trash2, Loader2 } from "lucide-react";
 import { useToast } from "@/components/ui/use-toast";
 import MavenIdBadge from "@/components/common/MavenIdBadge";
+import MavenCustomersPush from "./MavenCustomersPush";
+import { getToken } from "@/api/localClient";
 
 export default function CustomersManager({ currentFarm }) {
   const [customers, setCustomers] = useState([]);
@@ -33,6 +35,19 @@ export default function CustomersManager({ currentFarm }) {
 
   useEffect(() => {
     loadCustomers();
+  }, [currentFarm?.id]);
+
+  // כפתור השליחה ל-Maven מוצג רק כשהחיבור פעיל ולמי שמורשה לשלוח (בעלים / מנהל)
+  const [mavenReady, setMavenReady] = useState(false);
+  useEffect(() => {
+    let current = true;
+    setMavenReady(false);
+    if (!currentFarm?.id) return undefined;
+    fetch(`${import.meta.env.VITE_API_URL || "/api"}/integrations/maven/config?farm_id=${encodeURIComponent(currentFarm.id)}`, { headers: { Authorization: `Bearer ${getToken()}` } })
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => { if (current) setMavenReady(!!(d?.enabled && d.can_manage)); })
+      .catch(() => { /* בלי החיבור הכפתור פשוט לא מוצג */ });
+    return () => { current = false; };
   }, [currentFarm?.id]);
 
   const loadCustomers = async () => {
@@ -140,11 +155,14 @@ export default function CustomersManager({ currentFarm }) {
   return (
     <div className="mt-4">
       <Card>
-        <CardHeader className="flex flex-row items-center justify-between">
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
           <CardTitle>ניהול לקוחות</CardTitle>
+          <div className="flex flex-wrap gap-2">
+          {mavenReady && <MavenCustomersPush farmId={currentFarm.id} onDone={loadCustomers} />}
           <Button onClick={() => { resetForm(); setIsDialogOpen(true); }}>
             <Plus className="w-4 h-4 ml-2" /> הוסף לקוח
           </Button>
+          </div>
         </CardHeader>
         <CardContent>
           {isLoading ? (

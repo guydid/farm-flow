@@ -2,11 +2,13 @@
 // אינטגרציה עם Invoice Maven (app.invoice-maven.co.il) לכל משק בנפרד:
 //   • הגדרות: מפתח API (מוצפן), פרטי קשר של המפתח (חובה ב-API שלהם), מצב בדיקה.
 //   • משיכת לקוחות וספקים מ-Maven לרשומות המשק (התאמה לפי maven_id / ח.פ / שם).
+//   • שליחת לקוחות ל-Maven, רק בלחיצת המשתמש ואחרי תצוגה מקדימה (mavenCustomers.js).
 //   • סנכרון מוצרים ל-Maven כפריטים עם מק"ט משותף (FF-xxxxxxxx) — "קודים משותפים".
 //   • הפקת תעודת משלוח / חשבונית / חשבונית מס-קבלה מתוך תעודת שקילה.
 //   • העלאת חשבוניות ספק (מסך חשבוניות) כהוצאה ב-Maven (addExpense: נוצרת טיוטה, Maven קורא את המסמך).
 // ה-API של Maven: כל הקריאות POST+JSON, api_key בכותרת, test=1 לא שומר כלום.
 const { Readable } = require('stream');
+const { planCustomersPush, buildCreateBody, resolveUpdate, signature } = require('./mavenCustomers');
 const path = require('path');
 const fs = require('fs');
 const MAVEN_HOST = 'app.invoice-maven.co.il';
@@ -270,7 +272,7 @@ function makeMavenCore(deps) {
       e.code = String(data.status_code);
       e.data = data;
       if (e.code === '63') e.message = 'המנוי ב-Invoice Maven אינו פעיל (קוד 63)';
-      if (e.code === '27') e.message = 'Maven מאפשר חיפוש אחד בדקה — נסה שוב בעוד דקה (קוד 27)';
+      if (e.code === '27' || e.code === '62') e.message = `Maven מאפשר חיפוש אחד בדקה — נסה שוב בעוד דקה (קוד ${e.code})`;
       throw e;
     }
     return data;
@@ -332,9 +334,17 @@ function registerMavenRoutes(app, deps) {
     return out;
   }
 
+  // הרשימה האחרונה שנמשכה, לזמן קצר: Maven מאפשר חיפוש אחד בדקה, ותצוגה מקדימה מיד אחרי משיכה לא צריכה עוד אחד
+  const remoteCustomers = new Map(); // farmId → { at, list }
+  async function fetchRemoteCustomers(cfg, farmId) {
+    const list = await fetchAll(cfg, '/api/customers/searchCustomers', 'customers');
+    remoteCustomers.set(farmId, { at: Date.now(), list });
+    return list;
+  }
+
   // ── sync: customers ──
   async function syncCustomers(cfg, farmId, by) {
-    const remote = await fetchAll(cfg, '/api/customers/searchCustomers', 'customers');
+    const remote = await fetchRemoteCustomers(cfg, farmId);
     const local = rowsOf('customers', farmId);
     let linked = 0, created = 0, updated = 0;
     for (const c of remote) {
@@ -617,7 +627,7 @@ function registerMavenRoutes(app, deps) {
   // ── routes ──
   app.get('/api/integrations/maven/config', authMiddleware, (req, res) => {
     const ctx = farmOf(req, res); if (!ctx) return;
-    res.json({ farm_id: ctx.farmId, doc_types: DOC_TYPES, ...publicConfig(loadConfig(ctx.farmId)), auto_syncing: autoRunning.has(ctx.farmId) });
+    res.json({ farm_id: ctx.farmId, doc_types: DOC_TYPES, ...publicConfig(loadConfig(ctx.farmId)), auto_syncing: autoRunning.has(ctx.farmId), can_manage: canManage(ctx.user, ctx.farmId) });
   });
 
   app.post('/api/integrations/maven/config', authMiddleware, (req, res) => {
@@ -639,6 +649,7 @@ function registerMavenRoutes(app, deps) {
     if (cfg.enabled && !cfg.api_key_enc) return res.status(400).json({ error: 'יש להזין מפתח API לפני ההפעלה' });
     cfg.updated_by = ctx.user.full_name || ctx.user.email;
     saveConfig(ctx.farmId, cfg);
+    if (b.api_key !== undefined) { remoteCustomers.delete(ctx.farmId); pushSessions.delete(ctx.farmId); }
     // הופעל עכשיו → סנכרון מלא מיד ברקע (לקוחות, ספקים, פריטים)
     const startNow = !wasEnabled && cfg.enabled && cfg.api_key_enc && cfg.auto_sync !== false;
     if (startNow) setImmediate(() => autoSyncFarm(ctx.farmId).catch(e => console.error('[maven] auto-sync', e.message)));
@@ -670,6 +681,97 @@ function registerMavenRoutes(app, deps) {
       console.error(`[maven] sync ${what} failed:`, e.message);
       res.status(422).json({ ok: false, error: e.message, code: e.code || null });
     }
+  });
+
+  // ── שליחת לקוחות ל-Maven: תצוגה מקדימה, ואז שליחה של מה שהמשתמש סימן ──
+  const pushSessions = new Map(); // farmId → התצוגה האחרונה
+  const pushRunning = new Set();
+  const PUSH_TTL_MS = 30 * 60 * 1000;
+  const PUSH_BATCH = 20;
+
+  app.post('/api/integrations/maven/customers-push/preview', authMiddleware, async (req, res) => {
+    const ctx = farmOf(req, res, { manage: true }); if (!ctx) return;
+    const cfg = loadConfig(ctx.farmId);
+    if (!cfg.enabled) return res.status(400).json({ error: 'האינטגרציה אינה מופעלת' });
+    if (pushRunning.has(ctx.farmId)) return res.status(409).json({ error: 'שליחת לקוחות כבר רצה כרגע' });
+    try {
+      const auto = autoRunning.has(ctx.farmId);
+      const cached = remoteCustomers.get(ctx.farmId);
+      const fresh = cached && Date.now() - cached.at < (auto ? 5 * 60 * 1000 : 70 * 1000);
+      if (!fresh && auto) return res.status(409).json({ error: 'סנכרון אוטומטי רץ כרגע — נסה שוב בעוד כמה דקות' });
+      const remote = fresh ? cached.list : await fetchRemoteCustomers(cfg, ctx.farmId);
+      const items = planCustomersPush(rowsOf('customers', ctx.farmId), remote);
+      const token = uuidv4();
+      const test_mode = cfg.test_mode !== false;
+      pushSessions.set(ctx.farmId, {
+        token, at: Date.now(), test_mode, done: new Set(), totals: { created: 0, updated: 0, linked: 0 },
+        items: new Map(items.map(i => [i.id, i])), remote: new Map(remote.map(r => [r.id, r])),
+      });
+      res.json({
+        token, test_mode, batch: PUSH_BATCH, remote: remote.length, synced: items.filter(i => i.kind === 'synced').length,
+        items: items.filter(i => i.kind !== 'synced').map(({ signature: _s, maven_id: _m, ...i }) => i),
+      });
+    } catch (e) {
+      console.error('[maven] customers-push preview failed:', e.message);
+      res.status(422).json({ ok: false, error: e.message, code: e.code || null });
+    }
+  });
+
+  app.post('/api/integrations/maven/customers-push/apply', authMiddleware, async (req, res) => {
+    const ctx = farmOf(req, res, { manage: true }); if (!ctx) return;
+    const cfg = loadConfig(ctx.farmId);
+    if (!cfg.enabled) return res.status(400).json({ error: 'האינטגרציה אינה מופעלת' });
+    const session = pushSessions.get(ctx.farmId);
+    const list = Array.isArray(req.body?.items) ? req.body.items : [];
+    if (!session || session.token !== req.body?.token || Date.now() - session.at > PUSH_TTL_MS) return res.status(409).json({ error: 'התצוגה המקדימה כבר לא בתוקף — בדוק שוב לפני השליחה' });
+    const test_mode = cfg.test_mode !== false;
+    if (session.test_mode !== test_mode) return res.status(409).json({ error: 'מצב הבדיקה השתנה מאז התצוגה המקדימה — בדוק שוב לפני השליחה' });
+    if (!list.length || list.length > PUSH_BATCH) return res.status(400).json({ error: `יש לשלוח 1 עד ${PUSH_BATCH} לקוחות בכל פעם` });
+    if (pushRunning.has(ctx.farmId)) return res.status(409).json({ error: 'שליחת לקוחות כבר רצה כרגע' });
+    pushRunning.add(ctx.farmId);
+    const by = ctx.user.full_name || ctx.user.email;
+    const results = [];
+    let stopped = null;
+    try {
+      for (const pick of list) {
+        const item = session.items.get(String(pick?.id || ''));
+        if (!item || !['create', 'update'].includes(item.kind) || session.done.has(item.id)) continue;
+        const out = { id: item.id, name: item.name };
+        results.push(out);
+        // קוראים את הלקוח מחדש: אם השתנה או נמחק מאז התצוגה, לא שולחים משהו שהמשתמש לא ראה
+        const local = rowsOf('customers', ctx.farmId).find(c => c.id === item.id);
+        if (!local || signature(local) !== item.signature) { out.error = 'הלקוח השתנה מאז התצוגה המקדימה'; continue; }
+        try {
+          if (item.kind === 'create') {
+            const r = await mavenCall(cfg, '/api/customers/addCustomer', buildCreateBody(local));
+            if (!test_mode && r.id) updateRow(item.id, { maven_id: r.id });
+            out.action = 'created';
+          } else {
+            const { body, localPatch } = resolveUpdate(item, session.remote.get(item.maven_id), { fill: !!pick.fill, choices: pick.choices || {} });
+            const changesHere = Object.keys(localPatch);
+            if (!body && !changesHere.length) { results.pop(); continue; }
+            if (body) await mavenCall(cfg, '/api/customers/updateCustomer', body);
+            if (!test_mode && changesHere.length) updateRow(item.id, localPatch);
+            out.action = body || changesHere.some(k => k !== 'maven_id') ? 'updated' : 'linked';
+          }
+          session.totals[out.action]++;
+          session.done.add(item.id);
+        } catch (e) {
+          out.error = e.message;
+          if (['4', '63', 'not_configured'].includes(e.code)) { stopped = e.message; break; } // מפתח / מנוי: גם השאר ייכשלו
+        }
+      }
+    } finally {
+      pushRunning.delete(ctx.farmId);
+      remoteCustomers.delete(ctx.farmId); // הרשימה השמורה כבר לא מעודכנת
+    }
+    if (!test_mode && results.some(r => r.action)) {
+      const now = loadConfig(ctx.farmId); // טעינה מחדש — לא לדרוס שינויים שנשמרו בזמן הקריאות ל-Maven
+      now.last_sync = { ...(now.last_sync || {}), customers_push: { at: NOW(), by, ...session.totals } };
+      saveConfig(ctx.farmId, now);
+    }
+    console.log(`[maven] farm=${ctx.farmId} customers-push: ${results.filter(r => r.action).length} ok, ${results.filter(r => r.error).length} failed, test=${test_mode}`);
+    res.json({ ok: !stopped, stopped, test_mode, results });
   });
 
   // כפילויות: תצוגה מקדימה (GET) ואיחוד (POST). עובד גם בלי Maven מופעל — רק על נתוני המשק.
