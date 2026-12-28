@@ -6,6 +6,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Plug, Loader2, Save, Info, CheckCircle2, XCircle, RefreshCw, Users, Truck, Package, FlaskConical, ExternalLink, Download, Merge } from "lucide-react";
 import { getToken } from "@/api/localClient";
+import MavenCustomersPush from "./MavenCustomersPush";
 
 const BASE_URL = import.meta.env.VITE_API_URL || "/api";
 
@@ -137,6 +138,9 @@ export default function IntegrationsManager({ currentFarm }) {
     } finally { setLoading(false); }
   };
   useEffect(() => { load(); }, [currentFarm?.id]);
+
+  // רענון שקט: load מציג מסך טעינה, וזה היה סוגר את חלון הסיכום של השליחה
+  const refreshCfg = async () => { try { setCfg(await apiFetch(`/integrations/maven/config${farmQs}`)); } catch { /* הנתון יתעדכן בטעינה הבאה */ } };
 
   // בזמן סנכרון אוטומטי (למשל מיד אחרי ההפעלה) — מרעננים את הסטטוס בשקט כל 20 שניות עד שמסתיים
   useEffect(() => {
@@ -332,6 +336,15 @@ export default function IntegrationsManager({ currentFarm }) {
               <Switch checked={cfg?.auto_sync !== false} onCheckedChange={toggleAutoSync} disabled={saving || !cfg?.enabled} aria-label="סנכרון אוטומטי מ-Maven" />
             </div>
             <SyncRow what="customers" icon={Users} label="משוך לקוחות מ-Maven" hint="לקוחות מ-Maven מתווספים לרשימת הלקוחות של המשק. לקוח קיים (לפי ח.פ או שם זהה) מקושר ולא משוכפל." />
+            <div className="flex flex-wrap items-center gap-3 p-3 rounded-lg border bg-gray-50">
+              <MavenCustomersPush farmId={currentFarm?.id} disabled={!cfg?.enabled || !!syncing} onDone={refreshCfg} className="min-w-[180px]" />
+              <div className="text-xs text-gray-600 flex-1 min-w-[200px]">
+                <div>לקוחות של המשק שחסרים ב-Maven נוצרים שם, ולקוחות קיימים מקבלים פרטים חסרים. לפני השליחה מוצגת רשימה לאישור.</div>
+                {ls.customers_push?.at && (
+                  <div className="text-gray-400 mt-0.5">שליחה אחרונה {fmtTime(ls.customers_push.at)} · {ls.customers_push.created} נוצרו, {ls.customers_push.updated} עודכנו</div>
+                )}
+              </div>
+            </div>
             <SyncRow what="suppliers" icon={Truck} label="משוך ספקים מ-Maven" hint="ספקים מ-Maven מתווספים לרשימת הספקים (לחשבוניות). ספק קיים לפי ח.פ או שם מקושר." />
             <SyncRow what="items_import" icon={Download} label="ייבא פריטים מ-Maven" hint='פריטי הקטלוג שמופיעים במסמכי Maven בשנתיים האחרונות נוספים כמוצרים (עם מזהה Maven ומק"ט). מוצר קיים לפי מזהה, מק"ט או שם זהה מקושר ולא משוכפל. Maven מאפשר חיפוש מסמכים פעם בדקה.' />
             <SyncRow what="items" icon={Package} label="סנכרן מוצרים כפריטים" hint='המוצרים של המשק נשלחים ל-Maven כפריטים עם מק"ט משותף (FF-xxxxxxxx). שורות במסמכים משתמשות במק"ט הזה.' />
